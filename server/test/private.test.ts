@@ -6,6 +6,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { after, before, describe, test } from 'node:test';
+import { Store } from '../src/store.ts';
 import { ADMIN, PUBLIC_URL, api, publish, raw, sparkleKeys, startServer } from './helpers.ts';
 import type { Harness } from './helpers.ts';
 
@@ -199,7 +200,67 @@ describe('private apps', () => {
   });
 });
 
-describe('link cache', () => {
+/** Holds reads of files whose path ends with `suffix` until the returned release() is called. */
+function holdReads(suffix: string) {
+  const readFile = fs.readFile;
+  let release!: () => void;
+  const held = new Promise<void>((resolve) => (release = resolve));
+  fs.readFile = (async (...args: Parameters<typeof readFile>) => {
+    const data = await readFile(...args);
+    if (String(args[0]).endsWith(suffix)) await held;
+    return data;
+  }) as typeof readFile;
+  return { release, restore: () => { fs.readFile = readFile; } };
+}
+
+describe('store caches', () => {
+  test("a first read of app.json that finishes after a save doesn't undo it", async () => {
+    const h = await startServer();
+    try {
+      assert.equal((await api(h, 'POST', '/api/apps', { name: 'flip', updater: 'electron' })).status, 201);
+      // A new store over the same data starts with nothing cached, like after a restart.
+      const store = new Store(h.dataDir);
+      const app = (await new Store(h.dataDir).getApp('flip'))!;
+      const hold = holdReads(`${path.sep}flip${path.sep}app.json`);
+      try {
+        const reading = store.getApp('flip');
+        await store.saveApp({ ...app, private: true });
+        hold.release();
+        await reading;
+      } finally {
+        hold.restore();
+      }
+      assert.equal((await store.getApp('flip'))!.private, true);
+    } finally {
+      await h.close();
+    }
+  });
+
+  test("a first read of releases that finishes after a save doesn't undo it", async () => {
+    const h = await startServer();
+    try {
+      assert.equal((await api(h, 'POST', '/api/apps', { name: 'rel', updater: 'electron' })).status, 201);
+      assert.equal((await publish(h, 'rel', { version: '1.0.0' }, [
+        { name: 'R.dmg', role: 'dmg', data: randomBytes(5) },
+        { name: 'R-mac.zip', role: 'zip', data: randomBytes(5) },
+      ])).status, 201);
+      const store = new Store(h.dataDir);
+      const release = (await new Store(h.dataDir).getRelease('rel', '1.0.0'))!;
+      const hold = holdReads('release.json');
+      try {
+        const reading = store.listReleases('rel');
+        await store.saveRelease('rel', { ...release, withdrawn: true });
+        hold.release();
+        await reading;
+      } finally {
+        hold.restore();
+      }
+      assert.equal((await store.getRelease('rel', '1.0.0'))!.withdrawn, true);
+    } finally {
+      await h.close();
+    }
+  });
+
   test("a first read that finishes after a save doesn't bring a revoked link back", async () => {
     const h = await startServer();
     try {
@@ -207,21 +268,14 @@ describe('link cache', () => {
       const link = { id: 'a', hash: '00', app: 'x', label: 'l', createdAt: new Date().toISOString(), expiresAt: null };
       await fs.writeFile(path.join(h.dataDir, 'links.json'), JSON.stringify([link]));
       // Hold the cold read of links.json until a revocation has saved.
-      const readFile = fs.readFile;
-      let release!: () => void;
-      const held = new Promise<void>((resolve) => (release = resolve));
-      fs.readFile = (async (...args: Parameters<typeof readFile>) => {
-        const data = await readFile(...args);
-        if (String(args[0]).endsWith('links.json')) await held;
-        return data;
-      }) as typeof readFile;
+      const hold = holdReads('links.json');
       try {
         const reading = store.listLinks();
         await store.saveLinks([]);
-        release();
+        hold.release();
         await reading;
       } finally {
-        fs.readFile = readFile;
+        hold.restore();
       }
       assert.deepEqual(await store.listLinks(), []);
     } finally {

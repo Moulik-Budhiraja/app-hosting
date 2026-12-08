@@ -145,6 +145,8 @@ export class Store {
   private readonly locks = new Map<string, Promise<void>>();
   private readonly appCache = new Map<string, AppRecord | null>();
   private readonly releaseCache = new Map<string, Release[]>();
+  /** Counts each app's release saves, so a read that a save overtook isn't cached. */
+  private readonly releaseSaves = new Map<string, number>();
   private linkCache: LinkRecord[] | undefined;
 
   constructor(dataDir: string) {
@@ -192,6 +194,8 @@ export class Store {
     if (!isAppName(name)) return null;
     if (this.appCache.has(name)) return this.appCache.get(name)!;
     const record = await readJsonFile<AppRecord>(path.join(this.appDir(name), 'app.json'));
+    // A save while the file was being read wins: the file read may be older than it.
+    if (this.appCache.has(name)) return this.appCache.get(name)!;
     this.appCache.set(name, record);
     return record;
   }
@@ -231,6 +235,7 @@ export class Store {
   async listReleases(app: string): Promise<Release[]> {
     const cached = this.releaseCache.get(app);
     if (cached) return cached;
+    const saves = this.releaseSaves.get(app) ?? 0;
     const dir = path.join(this.appDir(app), 'releases');
     let entries: string[];
     try {
@@ -246,7 +251,7 @@ export class Store {
       if (release) releases.push(normalizeRelease(release));
     }
     releases.sort((a, b) => compareVersions(b.version, a.version));
-    this.releaseCache.set(app, releases);
+    if ((this.releaseSaves.get(app) ?? 0) === saves) this.releaseCache.set(app, releases);
     return releases;
   }
 
@@ -257,6 +262,7 @@ export class Store {
 
   async saveRelease(app: string, release: Release): Promise<void> {
     await writeJsonAtomic(path.join(this.releaseDir(app, release.version), 'release.json'), release);
+    this.releaseSaves.set(app, (this.releaseSaves.get(app) ?? 0) + 1);
     this.releaseCache.delete(app);
   }
 
