@@ -281,7 +281,10 @@ export class Store {
   }
 
   async listLinks(): Promise<LinkRecord[]> {
-    this.linkCache ??= (await readJsonFile<LinkRecord[]>(this.linksFile())) ?? [];
+    if (this.linkCache) return this.linkCache;
+    const read = (await readJsonFile<LinkRecord[]>(this.linksFile())) ?? [];
+    // A save while the file was being read wins: the file read may be older than it.
+    this.linkCache ??= read;
     return this.linkCache;
   }
 

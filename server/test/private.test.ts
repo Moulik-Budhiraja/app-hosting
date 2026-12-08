@@ -198,3 +198,34 @@ describe('private apps', () => {
     await assert.rejects(run('bash', [path.join(scripts, 'published.sh'), h.base, 'hidden', '1.1.0', 'mac'], { env: { ...process.env, APPS_TOKEN: '' } }));
   });
 });
+
+describe('link cache', () => {
+  test("a first read that finishes after a save doesn't bring a revoked link back", async () => {
+    const h = await startServer();
+    try {
+      const store = h.app.store;
+      const link = { id: 'a', hash: '00', app: 'x', label: 'l', createdAt: new Date().toISOString(), expiresAt: null };
+      await fs.writeFile(path.join(h.dataDir, 'links.json'), JSON.stringify([link]));
+      // Hold the cold read of links.json until a revocation has saved.
+      const readFile = fs.readFile;
+      let release!: () => void;
+      const held = new Promise<void>((resolve) => (release = resolve));
+      fs.readFile = (async (...args: Parameters<typeof readFile>) => {
+        const data = await readFile(...args);
+        if (String(args[0]).endsWith('links.json')) await held;
+        return data;
+      }) as typeof readFile;
+      try {
+        const reading = store.listLinks();
+        await store.saveLinks([]);
+        release();
+        await reading;
+      } finally {
+        fs.readFile = readFile;
+      }
+      assert.deepEqual(await store.listLinks(), []);
+    } finally {
+      await h.close();
+    }
+  });
+});
