@@ -45,6 +45,6 @@ cd <checkout> && git pull && cd deploy && docker compose up -d --build
 
 Everything lives in `deploy/data`: `apps/<app>/app.json`, the immutable files in
 `apps/<app>/releases/<version>/` with `release.json`, publish-token hashes in
-`tokens.json`, and staged uploads in `uploads/`, which are removed after 6 hours. Back up
+`tokens.json`, private apps' link-key hashes in `links.json`, and staged uploads in `uploads/`, which are removed after 6 hours. Back up
 `data/` except `uploads/`. Feeds are rebuilt from the `release.json` files, so a
 restored copy serves the same feeds.

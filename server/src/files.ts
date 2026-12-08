@@ -36,12 +36,16 @@ export function parseRange(header: string, size: number): { start: number; end: 
   return { start, end };
 }
 
-/** Serves an immutable release file with ETag, conditional requests and byte ranges. */
-export async function serveReleaseFile(req: IncomingMessage, res: ServerResponse, diskPath: string, file: ReleaseFile): Promise<void> {
+/**
+ * Serves an immutable release file with ETag, conditional requests and byte ranges.
+ * A private app's files may only be cached by the browser that downloaded them,
+ * so a shared cache never hands one to someone without a key.
+ */
+export async function serveReleaseFile(req: IncomingMessage, res: ServerResponse, diskPath: string, file: ReleaseFile, isPrivate = false): Promise<void> {
   const etag = `"${file.sha256.slice(0, 32)}"`;
   const headers = {
     'content-type': contentType(file),
-    'cache-control': 'public, max-age=31536000, immutable',
+    'cache-control': `${isPrivate ? 'private' : 'public'}, max-age=31536000, immutable`,
     'accept-ranges': 'bytes',
     etag,
     'content-disposition': `attachment; filename="${file.name}"`,

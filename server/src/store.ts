@@ -27,6 +27,8 @@ export interface AppRecord {
   updater: Updater;
   sparklePublicKey?: string;
   icon?: AppIcon;
+  /** A private app is left off the app list, and its routes answer 404 without a link key or a token. */
+  private?: boolean;
   createdAt: string;
 }
 
@@ -91,6 +93,18 @@ export interface TokenRecord {
   createdAt: string;
 }
 
+/** A download link for a private app. The key itself is only shown when the link is made. */
+export interface LinkRecord {
+  id: string;
+  /** sha256 of the key, hex. */
+  hash: string;
+  app: string;
+  label: string;
+  createdAt: string;
+  /** When the link stops working, or null if it never does. */
+  expiresAt: string | null;
+}
+
 const APP_NAME_RE = /^[a-z0-9][a-z0-9-]{1,39}$/;
 const RESERVED_NAMES = new Set(['api', 'healthz', 'assets', 'download']);
 
@@ -131,6 +145,7 @@ export class Store {
   private readonly locks = new Map<string, Promise<void>>();
   private readonly appCache = new Map<string, AppRecord | null>();
   private readonly releaseCache = new Map<string, Release[]>();
+  private linkCache: LinkRecord[] | undefined;
 
   constructor(dataDir: string) {
     this.dataDir = dataDir;
@@ -257,5 +272,21 @@ export class Store {
 
   async saveTokens(tokens: TokenRecord[]): Promise<void> {
     await writeJsonAtomic(this.tokensFile(), tokens);
+  }
+
+  // Download links for private apps. Every request to a private app reads them, so they're cached.
+
+  private linksFile(): string {
+    return path.join(this.dataDir, 'links.json');
+  }
+
+  async listLinks(): Promise<LinkRecord[]> {
+    this.linkCache ??= (await readJsonFile<LinkRecord[]>(this.linksFile())) ?? [];
+    return this.linkCache;
+  }
+
+  async saveLinks(links: LinkRecord[]): Promise<void> {
+    await writeJsonAtomic(this.linksFile(), links);
+    this.linkCache = links;
   }
 }

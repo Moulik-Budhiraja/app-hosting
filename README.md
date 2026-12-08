@@ -39,6 +39,12 @@ both. Its feeds are `appcast.xml` and `appcast-windows.xml` (native apps) or
 `latest-mac.yml` and `latest.yml` (Electron). `/download` gives the latest DMG or
 installer for the visitor's platform, and `/` is the download page.
 
+An app can be private (`apps create --private` or `apps visibility private`). It's
+left off the app list, and its routes answer 404 without a link key. `apps link create`
+makes a link, with an expiry or none, and `apps link revoke` turns one off. The app's
+own builds use a link that never expires in their feed URL. See "Private apps" in the
+skill.
+
 A tag like `v1.2.3-beta.1` ships a beta. Only the beta feeds offer it
 (`appcast-beta.xml`, `appcast-windows-beta.xml`, `beta-mac.yml`, `beta.yml`), so
 installs on the stable feeds, the download page and `/download` never see it. The

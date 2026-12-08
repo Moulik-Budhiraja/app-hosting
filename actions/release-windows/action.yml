@@ -177,6 +177,8 @@ runs:
         REMOTE_URL: ${{ steps.config.outputs.remote_url }}
         APP: ${{ steps.config.outputs.app }}
         VERSION: ${{ steps.tag.outputs.version }}
+        # A private app's routes need a token.
+        APPS_TOKEN: ${{ inputs.apps-token || fromJSON(inputs.secrets || '{}').APPS_TOKEN }}
       run: |
         # An earlier attempt may have published this version for Windows
         # already; the server would refuse it again. macOS files in the same
@@ -272,5 +274,6 @@ runs:
         APP: ${{ steps.config.outputs.app }}
         UPDATER: ${{ steps.config.outputs.updater }}
         VERSION: ${{ steps.tag.outputs.version }}
+        APPS_TOKEN: ${{ inputs.apps-token || fromJSON(inputs.secrets || '{}').APPS_TOKEN }}
       run: |
         bash "$APPS_TOOLING/scripts/common/check-feed.sh" "$REMOTE_URL" "$APP" "$UPDATER" windows "$VERSION"

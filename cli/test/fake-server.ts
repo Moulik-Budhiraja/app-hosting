@@ -13,7 +13,7 @@ interface StoredRelease {
   platforms: Partial<Record<Platform, { publishedAt: string; minimumSystemVersion?: string }>>;
   withdrawn: boolean; files: StoredFile[];
 }
-interface StoredApp { name: string; title: string; updater: "sparkle" | "electron"; sparklePublicKey?: string; icon?: { sha256: string; size: number; updatedAt: string }; iconData?: Buffer; createdAt: string; releases: StoredRelease[] }
+interface StoredApp { name: string; title: string; updater: "sparkle" | "electron"; sparklePublicKey?: string; icon?: { sha256: string; size: number; updatedAt: string }; iconData?: Buffer; private?: boolean; createdAt: string; releases: StoredRelease[] }
 interface Upload { id: string; app: string; start: Record<string, unknown>; files: Map<string, Buffer>; committed: boolean }
 
 export interface FakeServer {
@@ -21,6 +21,7 @@ export interface FakeServer {
   adminToken: string;
   apps: Map<string, StoredApp>;
   tokens: { id: string; token: string; app: string; label: string; createdAt: string }[];
+  links: { id: string; key: string; app: string; label: string; createdAt: string; expiresAt: string | null }[];
   requests: string[];
   /** Largest page releases.json returns, like the server's 100. */
   releasesPageMax: number;
@@ -57,6 +58,7 @@ export async function startFakeServer(): Promise<FakeServer> {
   const adminToken = `admin-${randomBytes(16).toString("hex")}`;
   const apps = new Map<string, StoredApp>();
   const tokens: FakeServer["tokens"] = [];
+  const links: FakeServer["links"] = [];
   const uploads = new Map<string, Upload>();
   const requests: string[] = [];
   const fake = { releasesPageMax: 100, legacyReleasesJson: false } as FakeServer;
@@ -93,6 +95,13 @@ export async function startFakeServer(): Promise<FakeServer> {
     if (parts[0] !== "api") {
       const app = apps.get(parts[0] ?? "");
       if (!app) return fail(res, 404, "not_found", "Not found");
+      if (app.private) {
+        const bearer = (req.headers.authorization ?? "").replace(/^Bearer /, "");
+        const key = url.searchParams.get("key") ?? bearer;
+        const allowed = bearer === adminToken || tokens.some((item) => item.token === bearer && item.app === app.name)
+          || links.some((item) => item.key === key && item.app === app.name);
+        if (!allowed) return fail(res, 404, "not_found", "Not found");
+      }
       const offered = (release: StoredRelease, channel: string | null) => !release.withdrawn && (channel === "beta" || channelOf(release.version) === "stable");
       const live = (platform: Platform, channel: string | null = null) => [...app.releases]
         .filter((release) => offered(release, channel) && release.files.some((file) => file.platform === platform))
@@ -143,7 +152,7 @@ export async function startFakeServer(): Promise<FakeServer> {
         const body = JSON.parse((await readBody(req)).toString("utf8"));
         if (apps.has(body.name)) return fail(res, 409, "app_exists", `${body.name} already exists`);
         if (body.updater === "sparkle" && !body.sparklePublicKey) return fail(res, 422, "invalid", "sparklePublicKey required");
-        const app: StoredApp = { name: body.name, title: body.title, updater: body.updater, sparklePublicKey: body.sparklePublicKey, createdAt: new Date().toISOString(), releases: [] };
+        const app: StoredApp = { name: body.name, title: body.title, updater: body.updater, sparklePublicKey: body.sparklePublicKey, private: body.private === true, createdAt: new Date().toISOString(), releases: [] };
         apps.set(app.name, app);
         const { releases: _r, ...summary } = app;
         return send(res, 201, summary);
@@ -154,6 +163,43 @@ export async function startFakeServer(): Promise<FakeServer> {
     if (!app) return fail(res, 404, "not_found", "No such app");
     if (!canUse(app.name)) return fail(res, 403, "forbidden", "Token can't use this app");
 
+    if (parts.length === 3 && req.method === "PATCH") {
+      if (!isAdmin) return fail(res, 403, "forbidden", "Admin only");
+      const body = JSON.parse((await readBody(req)).toString("utf8"));
+      if (typeof body.private === "boolean") app.private = body.private;
+      const { releases: _r, iconData: _d, ...summary } = app;
+      return send(res, 200, summary);
+    }
+    if (parts[3] === "links") {
+      if (!isAdmin) return fail(res, 403, "forbidden", "Admin only");
+      const view = ({ key: _k, app: _a, ...item }: FakeServer["links"][number]) => ({ ...item, expired: item.expiresAt !== null && Date.parse(item.expiresAt) <= Date.now() });
+      if (parts.length === 4 && req.method === "POST") {
+        const body = JSON.parse((await readBody(req)).toString("utf8"));
+        const item = { id: randomBytes(4).toString("hex"), key: `key_${randomBytes(16).toString("hex")}`, app: app.name, label: body.label, createdAt: new Date().toISOString(), expiresAt: body.expiresAt ?? null };
+        links.push(item);
+        const base = `${fake.url}/${app.name}/`;
+        const withKey = (path: string) => `${base}${path}?key=${item.key}`;
+        const feeds = app.updater === "sparkle" ? ["appcast.xml", "appcast-windows.xml", "appcast-beta.xml", "appcast-windows-beta.xml"] : ["latest-mac.yml", "latest.yml", "beta-mac.yml", "beta.yml"];
+        return send(res, 201, {
+          ...view(item),
+          key: item.key,
+          urls: {
+            page: withKey(""),
+            download: withKey("download"),
+            downloads: { mac: withKey("download/mac"), windows: withKey("download/windows") },
+            feeds: { mac: withKey(feeds[0]!), windows: withKey(feeds[1]!) },
+            betaFeeds: { mac: withKey(feeds[2]!), windows: withKey(feeds[3]!) },
+          },
+        });
+      }
+      if (parts.length === 4 && req.method === "GET") return send(res, 200, links.filter((item) => item.app === app.name).map(view));
+      if (parts.length === 5 && req.method === "DELETE") {
+        const index = links.findIndex((item) => item.id === parts[4] && item.app === app.name);
+        if (index < 0) return fail(res, 404, "not_found", "No such link");
+        links.splice(index, 1);
+        return send(res, 204);
+      }
+    }
     if (parts.length === 3 && req.method === "GET") {
       const { iconData: _d, ...info } = app;
       return send(res, 200, { ...info, releases: [...app.releases].sort((a, b) => b.build - a.build).map(publicRelease) });
@@ -283,6 +329,7 @@ export async function startFakeServer(): Promise<FakeServer> {
     adminToken,
     apps,
     tokens,
+    links,
     requests,
     close: () => new Promise((resolve) => { server.closeAllConnections(); server.close(() => resolve()); }),
   });

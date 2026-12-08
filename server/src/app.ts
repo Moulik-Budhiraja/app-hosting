@@ -2,17 +2,17 @@ import { promises as fs } from 'node:fs';
 import { createServer } from 'node:http';
 import type { IncomingMessage, Server, ServerResponse } from 'node:http';
 import path from 'node:path';
-import { authenticate, newToken, newTokenId, requireAdmin, requireApp, sha256 } from './auth.ts';
+import { authenticate, linkExpired, newLinkKey, newToken, newTokenId, privateAccess, requireAdmin, requireApp, sha256 } from './auth.ts';
 import type { Principal } from './auth.ts';
 import type { Config } from './config.ts';
-import { FEEDS, PLATFORM_NAMES, detectPlatform, feedName, downloadFile, electronLatest, liveReleases, platformReleases, releasePath, sparkleAppcast } from './feeds.ts';
+import { FEEDS, PLATFORM_NAMES, detectPlatform, feedName, downloadFile, electronLatest, liveReleases, platformReleases, releasePath, sparkleAppcast, withQuery } from './feeds.ts';
 import { serveReleaseFile } from './files.ts';
 import { iconVersion, removeIcon, setIcon } from './icons.ts';
 import { HttpError, badRequest, isObject, notFound, readJson, redirect, send, sendError, sendHtml, sendJson, sendNoContent, splitPath } from './http.ts';
 import { appPage, indexPage } from './pages.ts';
 import { isSparklePublicKey } from './sparkle.ts';
 import { Store, isAppName } from './store.ts';
-import type { AppRecord, Release } from './store.ts';
+import type { AppRecord, LinkRecord, Release } from './store.ts';
 import { PLATFORMS, isPlatform } from './store.ts';
 import { UPLOAD_TTL_MS, cleanupUploads, commitUpload, receiveFile, startUpload } from './uploads.ts';
 import { channelOf, compareVersions, isChannel, isVersion } from './versions.ts';
@@ -86,7 +86,7 @@ async function handle(config: Config, store: Store, req: IncomingMessage, res: S
     return sendJson(res, 200, { ok: true, remote: config.remoteName });
   }
   if (segments.length === 1 && segments[0] === '') {
-    const apps = await store.listApps();
+    const apps = (await store.listApps()).filter((app) => !app.private);
     const rows = await Promise.all(apps.map(async (app) => ({ app, latest: liveReleases(await store.listReleases(app.name))[0] })));
     return sendHtml(res, 200, indexPage(config.remoteName, rows));
   }
@@ -113,8 +113,8 @@ function preflight(req: IncomingMessage, res: ServerResponse): void {
 /** Default and largest page size of releases.json. */
 export const RELEASES_PAGE = { default: 20, max: 100 };
 
-/** A release as the public JSON routes show it: a releases.json entry. */
-function publicRelease(config: Config, app: AppRecord, release: Release) {
+/** A release as the public JSON routes show it: a releases.json entry. `query` is a private app's key=…, added to each URL. */
+function publicRelease(config: Config, app: AppRecord, release: Release, query = '') {
   const base = `${config.publicUrl}/${app.name}/`;
   return {
     version: release.version,
@@ -125,27 +125,28 @@ function publicRelease(config: Config, app: AppRecord, release: Release) {
     minimumSystemVersion: release.platforms.mac?.minimumSystemVersion ?? null,
     notes: release.notes,
     platforms: release.platforms,
-    files: release.files.map((file) => ({ name: file.name, platform: file.platform, role: file.role, size: file.size, url: base + releasePath(release, file) })),
+    files: release.files.map((file) => ({ name: file.name, platform: file.platform, role: file.role, size: file.size, url: withQuery(base + releasePath(release, file), query) })),
   };
 }
 
 /** The app's public metadata: what its page and feeds already show. */
-function publicAppInfo(config: Config, app: AppRecord, releases: Release[]) {
+function publicAppInfo(config: Config, app: AppRecord, releases: Release[], query = '') {
   const base = `${config.publicUrl}/${app.name}/`;
+  const url = (path: string) => withQuery(base + path, query);
   const platforms = PLATFORMS.filter((platform) => platformReleases(releases, platform).length > 0);
   return {
     name: app.name,
     title: app.title,
     updater: app.updater,
     platforms,
-    icon: app.icon ? `${base}icon.png?v=${iconVersion(app)}` : null,
+    icon: app.icon ? url(`icon.png?v=${iconVersion(app)}`) : null,
     urls: {
-      page: base,
-      download: `${base}download`,
-      downloads: Object.fromEntries(platforms.map((platform) => [platform, `${base}download/${platform}`])),
-      feeds: Object.fromEntries(platforms.map((platform) => [platform, base + feedName(app.updater, platform)])),
-      latest: `${base}latest.json`,
-      releases: `${base}releases.json`,
+      page: url(''),
+      download: url('download'),
+      downloads: Object.fromEntries(platforms.map((platform) => [platform, url(`download/${platform}`)])),
+      feeds: Object.fromEntries(platforms.map((platform) => [platform, url(feedName(app.updater, platform))])),
+      latest: url('latest.json'),
+      releases: url('releases.json'),
     },
   };
 }
@@ -170,16 +171,25 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
   const [name, ...rest] = segments;
   const app = await store.getApp(name ?? '');
   if (!app) throw notFound();
+  // A private app answers like a missing one unless the request has a link key or a token.
+  let key = '';
+  if (app.private) {
+    const access = await privateAccess(req, query, app.name, config.adminToken, store);
+    if (!access) throw notFound();
+    if (access.via === 'key') key = `key=${encodeURIComponent(access.key)}`;
+    res.setHeader('x-robots-tag', 'noindex, nofollow');
+  }
+  const isPrivate = Boolean(app.private);
   const releases = await store.listReleases(app.name);
   const route = rest.join('/');
 
-  if (rest.length === 0) return redirect(res, 301, `/${app.name}/`);
+  if (rest.length === 0) return redirect(res, 301, withQuery(`/${app.name}/`, key), isPrivate);
   if (route === '') {
     const requested = query.get('platform');
     const html = appPage(config.remoteName, app, releases, {
       requested: isPlatform(requested) ? requested : null,
       visitor: detectPlatform(req.headers['user-agent']),
-    });
+    }, key);
     return sendHtml(res, 200, html, { vary: 'User-Agent' });
   }
 
@@ -189,7 +199,7 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     const headers = {
       'content-type': 'image/png',
       // Pages link to icon.png?v=<hash>, so a matching ?v can be cached for good.
-      'cache-control': query.get('v') === iconVersion(app) ? 'public, max-age=31536000, immutable' : 'no-cache',
+      'cache-control': query.get('v') === iconVersion(app) ? `${isPrivate ? 'private' : 'public'}, max-age=31536000, immutable` : 'no-cache',
       etag,
     };
     if (req.headers['if-none-match'] === etag) {
@@ -211,7 +221,7 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     if (!isPlatform(platform)) throw notFound();
     const latest = platformReleases(releases, platform, requestedChannel(query))[0];
     if (!latest) throw notFound(`${app.title} has no ${PLATFORM_NAMES[platform]} release yet`);
-    return redirect(res, 302, `../${releasePath(latest, downloadFile(latest, platform)!)}`);
+    return redirect(res, 302, withQuery(`../${releasePath(latest, downloadFile(latest, platform)!)}`, key));
   }
 
   if (route === 'download') {
@@ -221,28 +231,28 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     const visitor = detectPlatform(req.headers['user-agent']);
     const headers = { vary: 'User-Agent', 'cache-control': 'no-cache' };
     // A visitor on a platform the app doesn't ship for sees the page, which says what it does ship for.
-    if (visitor && !available.includes(visitor)) return send(res, 302, '', { location: './', ...headers });
+    if (visitor && !available.includes(visitor)) return send(res, 302, '', { location: withQuery('./', key), ...headers });
     const platform = visitor ?? available[0]!;
     const latest = platformReleases(releases, platform, channel)[0]!;
-    return send(res, 302, '', { location: releasePath(latest, downloadFile(latest, platform)!), ...headers });
+    return send(res, 302, '', { location: withQuery(releasePath(latest, downloadFile(latest, platform)!), key), ...headers });
   }
 
   const feed = Object.hasOwn(FEEDS[app.updater], route) ? FEEDS[app.updater][route] : undefined;
   if (feed) {
     if (app.updater === 'sparkle') {
-      return send(res, 200, sparkleAppcast(app, releases, config.publicUrl, feed.platform, feed.channel), {
+      return send(res, 200, sparkleAppcast(app, releases, config.publicUrl, feed.platform, feed.channel, key), {
         'content-type': 'application/rss+xml; charset=utf-8',
         'cache-control': 'no-cache',
       });
     }
-    const yml = electronLatest(releases, feed.platform, feed.channel);
+    const yml = electronLatest(releases, feed.platform, feed.channel, key);
     if (!yml) throw notFound(`${app.title} has no ${PLATFORM_NAMES[feed.platform]} releases yet`);
     return send(res, 200, yml, { 'content-type': 'text/yaml; charset=utf-8', 'cache-control': 'no-cache' });
   }
 
   const noCache = { 'cache-control': 'no-cache' };
 
-  if (route === 'app.json') return sendJson(res, 200, publicAppInfo(config, app, releases), noCache);
+  if (route === 'app.json') return sendJson(res, 200, publicAppInfo(config, app, releases, key), noCache);
 
   if (route === 'latest.json') {
     const channel = requestedChannel(query);
@@ -251,11 +261,11 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
       if (!isPlatform(requested)) throw badRequest('invalid_platform', 'platform must be mac or windows');
       const latest = platformReleases(releases, requested, channel)[0];
       if (!latest) throw notFound(`${app.title} has no ${PLATFORM_NAMES[requested]} release yet`);
-      return sendJson(res, 200, publicRelease(config, app, latest), noCache);
+      return sendJson(res, 200, publicRelease(config, app, latest, key), noCache);
     }
     return sendJson(res, 200, Object.fromEntries(PLATFORMS.map((platform) => {
       const latest = platformReleases(releases, platform, channel)[0];
-      return [platform, latest ? publicRelease(config, app, latest) : null];
+      return [platform, latest ? publicRelease(config, app, latest, key) : null];
     })), noCache);
   }
 
@@ -267,9 +277,9 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     const live = liveReleases(releases, channel).filter((release) => before === null || compareVersions(release.version, before) < 0);
     const page = live.slice(0, limit);
     const next = live.length > limit
-      ? `${config.publicUrl}/${app.name}/releases.json?limit=${limit}&before=${page.at(-1)!.version}${channel === 'beta' ? '&channel=beta' : ''}`
+      ? withQuery(`${config.publicUrl}/${app.name}/releases.json?limit=${limit}&before=${page.at(-1)!.version}${channel === 'beta' ? '&channel=beta' : ''}`, key)
       : null;
-    return sendJson(res, 200, { releases: page.map((release) => publicRelease(config, app, release)), next }, {
+    return sendJson(res, 200, { releases: page.map((release) => publicRelease(config, app, release, key)), next }, {
       ...noCache,
       ...(next ? { link: `<${next}>; rel="next"` } : {}),
     });
@@ -279,14 +289,14 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     const version = rest[1]!.slice(0, -'.json'.length);
     const release = liveReleases(releases, 'beta').find((candidate) => candidate.version === version);
     if (!release) throw notFound(`${app.title} has no live release ${version}`);
-    return sendJson(res, 200, publicRelease(config, app, release), noCache);
+    return sendJson(res, 200, publicRelease(config, app, release, key), noCache);
   }
 
   if (rest.length === 3 && rest[0] === 'releases') {
     const release = releases.find((candidate) => candidate.version === rest[1]);
     const file = release?.files.find((candidate) => candidate.name === rest[2]);
     if (!release || !file) throw notFound();
-    return serveReleaseFile(req, res, path.join(store.releaseDir(app.name, release.version), file.name), file);
+    return serveReleaseFile(req, res, path.join(store.releaseDir(app.name, release.version), file.name), file, isPrivate);
   }
 
   throw notFound();
@@ -298,6 +308,7 @@ function appView(config: Config, app: AppRecord) {
   const base = `${config.publicUrl}/${app.name}/`;
   return {
     ...app,
+    private: Boolean(app.private),
     urls: {
       page: base,
       download: `${base}download`,
@@ -396,6 +407,24 @@ async function api(config: Config, store: Store, req: IncomingMessage, res: Serv
     }
   }
 
+  // /api/apps/<app>/links[/<id>]
+  if (second === 'links') {
+    requireAdmin(principal);
+    if (segments.length === 3 && method === 'GET') {
+      const links = (await store.listLinks()).filter((link) => link.app === app.name);
+      return sendJson(res, 200, links.map((link) => linkView(link)));
+    }
+    if (segments.length === 3) {
+      expect(req, 'POST');
+      return sendJson(res, 201, await createLink(config, store, app, await readJson(req)));
+    }
+    if (segments.length === 4) {
+      expect(req, 'DELETE');
+      await revokeLink(store, app, third ?? '');
+      return sendNoContent(res);
+    }
+  }
+
   // /api/apps/<app>/releases/<version>/(withdraw|restore)
   if (second === 'releases' && segments.length === 5 && (fourth === 'withdraw' || fourth === 'restore')) {
     expect(req, 'POST');
@@ -435,6 +464,7 @@ async function api(config: Config, store: Store, req: IncomingMessage, res: Serv
 async function createApp(store: Store, body: unknown): Promise<AppRecord> {
   if (!isObject(body)) throw badRequest('invalid_body', 'Send a JSON object');
   const { name, updater, sparklePublicKey } = body;
+  if (body.private !== undefined && typeof body.private !== 'boolean') throw badRequest('invalid_private', 'private must be true or false');
   if (!isAppName(name)) {
     throw badRequest('invalid_name', 'App names are 2-40 lowercase letters, digits and dashes, and not api, healthz, assets or download');
   }
@@ -452,6 +482,7 @@ async function createApp(store: Store, body: unknown): Promise<AppRecord> {
     title: title.trim(),
     updater,
     ...(updater === 'sparkle' ? { sparklePublicKey: sparklePublicKey as string } : {}),
+    ...(body.private === true ? { private: true } : {}),
     createdAt: new Date().toISOString(),
   };
   await store.withLock(name, () => store.createApp(record));
@@ -461,6 +492,7 @@ async function createApp(store: Store, body: unknown): Promise<AppRecord> {
 async function updateApp(store: Store, app: AppRecord, body: unknown): Promise<AppRecord> {
   if (!isObject(body)) throw badRequest('invalid_body', 'Send a JSON object');
   const { title, sparklePublicKey } = body;
+  if (body.private !== undefined && typeof body.private !== 'boolean') throw badRequest('invalid_private', 'private must be true or false');
   if (title !== undefined && (typeof title !== 'string' || !title.trim() || title.length > 100)) {
     throw badRequest('invalid_title', 'title must be 1-100 characters');
   }
@@ -475,6 +507,8 @@ async function updateApp(store: Store, app: AppRecord, body: unknown): Promise<A
       ...(typeof title === 'string' ? { title: title.trim() } : {}),
       ...(typeof sparklePublicKey === 'string' ? { sparklePublicKey } : {}),
     };
+    if (body.private === true) updated.private = true;
+    if (body.private === false) delete updated.private;
     await store.saveApp(updated);
     return updated;
   });
@@ -495,5 +529,53 @@ async function revokeToken(store: Store, app: AppRecord, id: string): Promise<vo
     const remaining = tokens.filter((token) => !(token.app === app.name && token.id === id));
     if (remaining.length === tokens.length) throw notFound(`No token ${id} for ${app.name}`);
     await store.saveTokens(remaining);
+  });
+}
+
+/** A link as the API lists it: never its key or hash. */
+function linkView(link: LinkRecord) {
+  return { id: link.id, label: link.label, createdAt: link.createdAt, expiresAt: link.expiresAt, expired: linkExpired(link) };
+}
+
+/** Longest a link may be given to last, when it expires at all. */
+const MAX_LINK_DAYS = 3660;
+
+async function createLink(config: Config, store: Store, app: AppRecord, body: unknown) {
+  if (!isObject(body)) throw badRequest('invalid_body', 'Send a JSON object');
+  const label = body.label ?? 'link';
+  if (typeof label !== 'string' || !label.trim() || label.length > 100) throw badRequest('invalid_label', 'label must be 1-100 characters');
+  const { expiresAt = null } = body;
+  let expires: string | null = null;
+  if (expiresAt !== null) {
+    const time = typeof expiresAt === 'string' ? Date.parse(expiresAt) : NaN;
+    if (!Number.isFinite(time) || time <= Date.now() || time > Date.now() + MAX_LINK_DAYS * 86_400_000) {
+      throw badRequest('invalid_expires_at', `expiresAt must be a time in the next ${MAX_LINK_DAYS} days, or null for a link that never expires`);
+    }
+    expires = new Date(time).toISOString();
+  }
+  const key = newLinkKey();
+  const record: LinkRecord = { id: newTokenId(), hash: sha256(key).toString('hex'), app: app.name, label: label.trim(), createdAt: new Date().toISOString(), expiresAt: expires };
+  await store.withLock('links', async () => store.saveLinks([...(await store.listLinks()), record]));
+  const base = `${config.publicUrl}/${app.name}/`;
+  const url = (path: string) => withQuery(base + path, `key=${key}`);
+  return {
+    ...linkView(record),
+    key,
+    urls: {
+      page: url(''),
+      download: url('download'),
+      downloads: Object.fromEntries(PLATFORMS.map((platform) => [platform, url(`download/${platform}`)])),
+      feeds: Object.fromEntries(PLATFORMS.map((platform) => [platform, url(feedName(app.updater, platform))])),
+      betaFeeds: Object.fromEntries(PLATFORMS.map((platform) => [platform, url(feedName(app.updater, platform, 'beta'))])),
+    },
+  };
+}
+
+async function revokeLink(store: Store, app: AppRecord, id: string): Promise<void> {
+  await store.withLock('links', async () => {
+    const links = await store.listLinks();
+    const remaining = links.filter((link) => !(link.app === app.name && link.id === id));
+    if (remaining.length === links.length) throw notFound(`No link ${id} for ${app.name}`);
+    await store.saveLinks(remaining);
   });
 }

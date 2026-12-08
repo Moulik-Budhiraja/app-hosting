@@ -1,4 +1,4 @@
-import { downloadFile, platformDate, platformNotes, platformReleases } from './feeds.ts';
+import { downloadFile, platformDate, platformNotes, platformReleases, withQuery } from './feeds.ts';
 import { iconVersion } from './icons.ts';
 import { escapeHtml, markdownToHtml } from './markdown.ts';
 import type { AppRecord, Platform, Release } from './store.ts';
@@ -128,9 +128,9 @@ const BUTTON_LABELS: Record<Platform, string> = { mac: 'Download for Mac', windo
 const ALSO_LABELS: Record<Platform, string> = { mac: 'Also for Mac', windows: 'Also for Windows' };
 
 /** The app's icon, or a tile with its initial. `base` is the path from the page to the app's folder. */
-function appIcon(app: AppRecord, base: string): string {
+function appIcon(app: AppRecord, base: string, query = ''): string {
   const version = iconVersion(app);
-  if (version) return `<span class="icon"><img src="${base}icon.png?v=${version}" alt=""></span>`;
+  if (version) return `<span class="icon"><img src="${escapeHtml(withQuery(`${base}icon.png?v=${version}`, query))}" alt=""></span>`;
   const initial = escapeHtml(app.title.trim().charAt(0).toUpperCase() || '?');
   return `<span class="icon"><span class="tile" aria-hidden="true">${initial}</span></span>`;
 }
@@ -160,17 +160,22 @@ export function pagePlatform(releases: Release[], requested: Platform | null, vi
   return null;
 }
 
-/** The download page for one platform. Links are relative so it also works at an alias host's root. */
+/**
+ * The download page for one platform. Links are relative so it also works at an alias host's root.
+ * A private app's page carries its link key (`query`, such as key=…) on every link.
+ */
 export function appPage(
   _remote: string,
   app: AppRecord,
   releases: Release[],
   choice: { requested: Platform | null; visitor: Platform | null } = { requested: null, visitor: null },
+  query = '',
 ): string {
+  const href = (url: string) => escapeHtml(withQuery(url, query));
   const title = `<h1>${escapeHtml(app.title)}</h1>`;
   const platform = pagePlatform(releases, choice.requested, choice.visitor);
   if (!platform) {
-    const body = `<header class="app">${appIcon(app, '')}<div class="info">${title}<p class="meta">No releases yet</p></div></header>`;
+    const body = `<header class="app">${appIcon(app, '', query)}<div class="info">${title}<p class="meta">No releases yet</p></div></header>`;
     return page(app.title, body);
   }
 
@@ -182,10 +187,10 @@ export function appPage(
   const requirements = [file ? formatSize(file.size) : '', system].filter(Boolean).map(escapeHtml).join(' · ');
   const other = PLATFORMS.find((candidate) => candidate !== platform && platformReleases(releases, candidate).length > 0);
 
-  let body = `<header class="app">${appIcon(app, '')}<div class="info">${title}<p class="meta">Version ${escapeHtml(latest.version)} · ${formatDate(platformDate(latest, platform))}</p></div>`;
-  body += `<div class="get"><a class="button" href="download/${platform}">${DOWNLOAD_ICON}${BUTTON_LABELS[platform]}</a>`;
+  let body = `<header class="app">${appIcon(app, '', query)}<div class="info">${title}<p class="meta">Version ${escapeHtml(latest.version)} · ${formatDate(platformDate(latest, platform))}</p></div>`;
+  body += `<div class="get"><a class="button" href="${href(`download/${platform}`)}">${DOWNLOAD_ICON}${BUTTON_LABELS[platform]}</a>`;
   const side = (requirements ? `<span class="req">${requirements}</span>` : '')
-    + (other ? `<a class="also" href="?platform=${other}">${ALSO_LABELS[other]}</a>` : '');
+    + (other ? `<a class="also" href="${href(`?platform=${other}`)}">${ALSO_LABELS[other]}</a>` : '');
   if (side) body += `<span class="side">${side}</span>`;
   body += '</div></header>';
 
@@ -199,7 +204,7 @@ export function appPage(
       .map((release) => {
         const olderFile = downloadFile(release, platform);
         const version = escapeHtml(release.version);
-        const link = olderFile ? `<a href="releases/${release.version}/${encodeURIComponent(olderFile.name)}">${version}</a>` : `<span>${version}</span>`;
+        const link = olderFile ? `<a href="${href(`releases/${release.version}/${encodeURIComponent(olderFile.name)}`)}">${version}</a>` : `<span>${version}</span>`;
         return `<li>${link}<span>${formatDate(platformDate(release, platform))}</span><span class="size">${olderFile ? formatSize(olderFile.size) : ''}</span></li>`;
       })
       .join('')}</ul></section>`;

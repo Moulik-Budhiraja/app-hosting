@@ -79,6 +79,9 @@ apps releases                  # or: apps releases --app screen-draw --remote mo
 apps withdraw 1.2.0            # take a bad release out of the feed (admin)
 apps restore 1.2.0
 apps token create|list|revoke  # publish tokens for this app (admin)
+apps visibility private        # hide the app: 404 without a link (admin); public undoes it
+apps link create --label Alice --expires 7d   # a link to a private app (admin, default 30d)
+apps link list|revoke <id>     # its links, without their keys; turn one off (admin)
 apps icon icon.png             # set the download page's icon; apps icon --remove drops it (admin)
 ```
 

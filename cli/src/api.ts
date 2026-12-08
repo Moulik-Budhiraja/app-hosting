@@ -63,6 +63,8 @@ export interface AppInfo {
   updater: "sparkle" | "electron";
   sparklePublicKey?: string;
   icon?: AppIcon;
+  /** Missing from servers from before private apps. */
+  private?: boolean;
   urls?: { page: string; download: string; feed: string; feeds?: Partial<Record<Platform, string>>; updateBase: string; icon?: string };
   createdAt?: string;
   releases?: Release[];
@@ -79,6 +81,26 @@ export interface TokenInfo {
   id: string;
   label: string;
   createdAt: string;
+}
+
+export interface LinkInfo {
+  id: string;
+  label: string;
+  createdAt: string;
+  expiresAt: string | null;
+  expired: boolean;
+}
+
+/** A link as it's made: the only time the server shows its key. */
+export interface NewLink extends LinkInfo {
+  key: string;
+  urls: {
+    page: string;
+    download: string;
+    downloads: Record<Platform, string>;
+    feeds: Record<Platform, string>;
+    betaFeeds: Record<Platform, string>;
+  };
 }
 
 export interface UploadStart {
@@ -121,9 +143,12 @@ export class ApiClient {
     return `${this.baseUrl}${path}`;
   }
 
-  private async send(method: string, path: string, body?: unknown, auth = true, png?: Buffer): Promise<Response> {
+  /** `auth` "optional" sends the token when there is one, which a private app's public routes need. */
+  private async send(method: string, path: string, body?: unknown, auth: boolean | "optional" = true, png?: Buffer): Promise<Response> {
     const headers: Record<string, string> = { accept: "application/json" };
-    if (auth) {
+    if (auth === "optional") {
+      if (this.token) headers.authorization = `Bearer ${this.token}`;
+    } else if (auth) {
       if (!this.token) {
         throw new CliError(
           `Not logged in to ${this.remoteName}. Run: apps login ${this.remoteName}`,
@@ -174,9 +199,9 @@ export class ApiClient {
     return (await response.json()) as T;
   }
 
-  /** Unauthenticated GET of a public route. Returns null on 404. */
+  /** GET of a public route, with the token when there is one so private apps answer too. Returns null on 404. */
   async publicText(path: string): Promise<string | null> {
-    const response = await this.send("GET", path, undefined, false);
+    const response = await this.send("GET", path, undefined, "optional");
     if (response.status === 404) return null;
     if (!response.ok) throw await this.errorFrom(response);
     return response.text();
@@ -190,8 +215,12 @@ export class ApiClient {
     return this.json("GET", "/api/apps");
   }
 
-  createApp(body: { name: string; title: string; updater: string; sparklePublicKey?: string }): Promise<AppInfo> {
+  createApp(body: { name: string; title: string; updater: string; sparklePublicKey?: string; private?: boolean }): Promise<AppInfo> {
     return this.json("POST", "/api/apps", body);
+  }
+
+  updateApp(app: string, body: { title?: string; private?: boolean }): Promise<AppInfo> {
+    return this.json("PATCH", `/api/apps/${encodeURIComponent(app)}`, body);
   }
 
   getApp(app: string): Promise<AppInfo> {
@@ -208,6 +237,18 @@ export class ApiClient {
 
   revokeToken(app: string, id: string): Promise<void> {
     return this.json("DELETE", `/api/apps/${encodeURIComponent(app)}/tokens/${encodeURIComponent(id)}`);
+  }
+
+  createLink(app: string, body: { label: string; expiresAt: string | null }): Promise<NewLink> {
+    return this.json("POST", `/api/apps/${encodeURIComponent(app)}/links`, body);
+  }
+
+  listLinks(app: string): Promise<LinkInfo[]> {
+    return this.json("GET", `/api/apps/${encodeURIComponent(app)}/links`);
+  }
+
+  revokeLink(app: string, id: string): Promise<void> {
+    return this.json("DELETE", `/api/apps/${encodeURIComponent(app)}/links/${encodeURIComponent(id)}`);
   }
 
   /** Replaces the app's icon. Publish tokens for the app may do this. */
