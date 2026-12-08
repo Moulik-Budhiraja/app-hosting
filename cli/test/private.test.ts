@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { after, before, test } from "node:test";
 import { DEFAULT_LINK_EXPIRY, parseExpiry } from "../src/commands/manage.js";
+import { SPARKLE_SERVICE } from "../src/secrets.js";
 import { startFakeServer, type FakeServer } from "./fake-server.js";
 import { harness } from "./helpers.js";
 
@@ -141,5 +142,23 @@ test("a publish token can't make links or change visibility", async () => {
     }
   } finally {
     await admin.cleanup();
+  }
+});
+
+test("create --private on a server from before private apps keeps the Sparkle key", async () => {
+  const h = await loggedIn();
+  server.legacyNoPrivate = true;
+  try {
+    const result = await h.run("create", "old-server", "--remote", "moulik", "--updater", "sparkle", "--private");
+    assert.equal(result.code, 1);
+    assert.match(result.stderr, /from before private apps/);
+    assert.ok(await h.secrets.get(SPARKLE_SERVICE, "moulik/old-server"), "the key that the server now holds stays in the keychain");
+    server.legacyNoPrivate = false;
+    const again = await h.run("create", "old-server", "--remote", "moulik", "--updater", "sparkle", "--private");
+    assert.equal(again.code, 0, again.stderr);
+    assert.match(again.stderr, /already exists on moulik and is public/);
+  } finally {
+    server.legacyNoPrivate = false;
+    await h.cleanup();
   }
 });

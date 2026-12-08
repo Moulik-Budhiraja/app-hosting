@@ -252,9 +252,6 @@ export async function createCommand(
   let adopted = false;
   try {
     app = await api.createApp({ name, title, updater, ...(publicKey ? { sparklePublicKey: publicKey } : {}), ...(options.private ? { private: true } : {}) });
-    if (options.private && app.private !== true) {
-      throw new CliError(`${options.remote} is from before private apps, so it made ${name} public. Update its server, then run: apps visibility private`, EXIT.failure, "UNSUPPORTED");
-    }
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 409) {
       if (createdKey) await deps.secrets.delete(SPARKLE_SERVICE, sparkleAccount(options.remote, name)).catch(() => false);
@@ -270,6 +267,11 @@ export async function createCommand(
       );
     }
     adopted = true;
+  }
+  // Outside the try, so the Sparkle key stays: the app exists with its public key.
+  // A re-run after the server is updated finds the app and keeps going.
+  if (!adopted && options.private && app.private !== true) {
+    throw new CliError(`${options.remote} is from before private apps, so it made ${name} public. Update its server, then run apps create again and apps visibility private.`, EXIT.failure, "UNSUPPORTED");
   }
 
   const file: AppFile = {

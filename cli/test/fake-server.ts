@@ -27,6 +27,8 @@ export interface FakeServer {
   releasesPageMax: number;
   /** Answer releases.json with the whole list as an array, like servers from before paging. */
   legacyReleasesJson: boolean;
+  /** Ignore `private`, like servers from before private apps. */
+  legacyNoPrivate: boolean;
   close(): Promise<void>;
 }
 
@@ -61,7 +63,7 @@ export async function startFakeServer(): Promise<FakeServer> {
   const links: FakeServer["links"] = [];
   const uploads = new Map<string, Upload>();
   const requests: string[] = [];
-  const fake = { releasesPageMax: 100, legacyReleasesJson: false } as FakeServer;
+  const fake = { releasesPageMax: 100, legacyReleasesJson: false, legacyNoPrivate: false } as FakeServer;
 
   const send = (res: ServerResponse, status: number, body?: unknown, type = "application/json") => {
     res.statusCode = status;
@@ -152,7 +154,7 @@ export async function startFakeServer(): Promise<FakeServer> {
         const body = JSON.parse((await readBody(req)).toString("utf8"));
         if (apps.has(body.name)) return fail(res, 409, "app_exists", `${body.name} already exists`);
         if (body.updater === "sparkle" && !body.sparklePublicKey) return fail(res, 422, "invalid", "sparklePublicKey required");
-        const app: StoredApp = { name: body.name, title: body.title, updater: body.updater, sparklePublicKey: body.sparklePublicKey, private: body.private === true, createdAt: new Date().toISOString(), releases: [] };
+        const app: StoredApp = { name: body.name, title: body.title, updater: body.updater, sparklePublicKey: body.sparklePublicKey, ...(fake.legacyNoPrivate ? {} : { private: body.private === true }), createdAt: new Date().toISOString(), releases: [] };
         apps.set(app.name, app);
         const { releases: _r, ...summary } = app;
         return send(res, 201, summary);
