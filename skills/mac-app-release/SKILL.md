@@ -103,7 +103,8 @@ For a download button, link to `<remote>/<app>/download` (the visitor's platform
    Use `--updater electron --kind electron` for an Electron app, and
    `--platforms mac,windows` (or `windows`) for Windows. This registers the app, keeps a
    new Sparkle key in the keychain (it signs WinSparkle updates too), and writes
-   `apps.json`.
+   `apps.json`. Add `--private` for an app that only people with a link may see (see
+   "Private apps").
 3. **Fill in `builds` in `apps.json`** (see "Builds" below).
 4. **Wire the updater into the app** (see the Sparkle, WinSparkle and Electron
    sections).
@@ -240,6 +241,33 @@ An app has two channels. Stable is what everyone gets. Beta is for installs that
 - `apps status --channel beta` checks the beta feeds, and `apps withdraw 1.2.3-beta.1`
   pulls a bad beta.
 
+## Private apps
+
+A private app is off the remote's app list, and its page, downloads, feeds and JSON
+routes answer 404 unless the request has a link key (`?key=`) or a token. Ask the user
+before making an app private or public, because it changes who can download it.
+
+- **Make one.** `apps create ... --private`, or `apps visibility private` for an
+  existing app. `apps visibility` alone says which it is.
+- **The app's own feed.** `apps create --private` makes a link labelled `updates` that
+  never expires and prints the feed URLs with its key. For an existing app, run
+  `apps link create --label updates --expires never`. Put that URL in `SUFeedURL`,
+  `win_sparkle_set_appcast_url`, or electron-builder's
+  `publish: { provider: generic, url: "<remote>/<app>/?key=<key>" }`. The server adds the
+  key to every enclosure and download URL, and electron-updater keeps it on everything
+  it asks for. The key is shown once. If the app repo is public, pass the URL in as a
+  build secret instead of committing it.
+- **Download links for people.** `apps link create --label "Name"` (30 days by default,
+  `--expires 7d`, `2027-01-31` or `never`). It prints the page URL to send. An expired
+  link answers 403, so the person knows to ask again.
+- **Revoke.** `apps link list`, then `apps link revoke <id>`. Revoking the `updates` link
+  stops updates for every installed copy that uses it, so to rotate it, ship a build
+  with a new link first.
+- **Going private** breaks updates for installed copies whose feed URL has no key. Ship
+  a build with the keyed feed URL while the app is still public, then make it private.
+- The release jobs read the private routes with `APPS_TOKEN`, and `apps status` with
+  the logged-in token, so releasing works the same.
+
 Monorepo: set `"tagPrefix": "app/v"` and tag `app/v1.2.3`. If `apps.json` isn't at the
 repo root, pass `with: { directory: path }` to each job in `release.yml` (to the action's
 step in the composite-action form).
@@ -365,6 +393,8 @@ installer, so the installer must close the running app (or the app must quit thr
 - `apps restore 1.2.3`: undo a withdraw.
 - `apps token create|list|revoke`: CI publish tokens. Re-run `apps init` to rotate the
   token in GitHub.
+- `apps link create|list|revoke` and `apps visibility`: a private app's links and
+  whether it's private.
 - `apps icon icon.png`: set the download page's icon without a release. Make the PNG
   from an app with `scripts/mac/app-icon.sh <App.app> icon.png`.
 

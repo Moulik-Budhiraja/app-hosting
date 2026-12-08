@@ -50,6 +50,12 @@ you change a contract here, change every part that uses it.
 - **release**: one version of an app. It holds files for one or more platforms. Each
   platform is published on its own, so 1.2.3 can ship for macOS first and gain its
   Windows files later. Once a platform's files are published they never change.
+- **private app**: an app that only people with a link can see. It's left off the app
+  list, and its public routes answer 404 to anyone without a link key or a token.
+- **link**: a key that opens one private app: its page, downloads, feeds and JSON
+  routes. A link has a label and either an expiry or none. The admin makes, lists and
+  revokes links. The server keeps only a hash of each key, so a link's URLs are shown
+  once, when it's made.
 
 ## `apps.json` (committed at the app repo root)
 
@@ -167,11 +173,12 @@ Environment:
 
 Data layout (`APPS_DATA_DIR`):
 ```
-apps/<app>/app.json                    {name,title,updater,sparklePublicKey?,icon?,createdAt}
+apps/<app>/app.json                    {name,title,updater,sparklePublicKey?,icon?,private?,createdAt}
 apps/<app>/icon.png                    the app's icon, when it has one; icon in app.json is {sha256,size,updatedAt}
 apps/<app>/releases/<version>/<files>  a platform's files never change once committed
 apps/<app>/releases/<version>/release.json   written last, by rename
 tokens.json                            [{id,hash,app,label,createdAt}] publish tokens (sha256 of token)
+links.json                             [{id,hash,app,label,createdAt,expiresAt}] private apps' links (sha256 of key; expiresAt null for never)
 uploads/<uploadId>/                    staging, removed after commit or 6h
 ```
 Feeds are built in memory from the `release.json` files, so there's no feed file that
@@ -263,6 +270,32 @@ allows credentials. `POST`, `PUT`, `PATCH` and `DELETE` on a public path answer 
 without CORS headers, whatever token comes with them. `/api` has no CORS at all: every
 request there, `OPTIONS` included, needs a token and gets 401 without one, so a browser
 on another site can't call it.
+
+**Private apps.** A private app is missing from `GET /`, and every route under
+`/<app>/` (and its alias host) answers the same 404 as an app that doesn't exist,
+unless the request carries one of these:
+- `?key=<link key>`, a link of this app that hasn't expired. The app then passes the
+  key on in every URL it gives out, so a link's page, feeds and JSON lead to files that
+  open with the same key: the page's links and icon, the `download` redirects, the
+  `/<app>` → `/<app>/` redirect, Sparkle enclosures, the relative URLs in
+  electron-updater feeds, the `url`s in the JSON routes and `releases.json`'s `next`.
+  electron-updater also keeps its base URL's query on everything it asks for.
+- `Authorization: Bearer <token>`, where the token is the admin token, a publish token
+  for this app, or a link key of this app. URLs then carry no key, since the client
+  sends the header again. The release jobs read a private app's routes this way, with
+  `APPS_TOKEN`.
+
+A key whose link expired answers 403 `link_expired`, so the person holding it knows to
+ask for a new one. A revoked link's key is unknown, so it gets 404. A private app's
+responses send `X-Robots-Tag: noindex, nofollow`. Its files and versioned icon are
+`Cache-Control: private, max-age=31536000, immutable`, and its 301 is `private`, so a
+shared cache in front of the server never hands them to someone without a key.
+
+A build of a private app finds its updates through a feed URL with a link that never
+expires (`apps create --private` makes one, labelled `updates`). Anyone with the build
+can read that key. Revoking the link stops updates for every copy that uses it, so
+rotate it by shipping a build with a new link before revoking the old one. Making a
+public app private breaks updates for installed copies whose feed URL has no key.
 
 **The visitor's platform** comes from the User-Agent: `Windows` means `windows`, and
 `Macintosh`, `Mac OS X` or `Darwin` means `mac`. `/download` sends a known platform to
@@ -378,21 +411,24 @@ tokens, which are tied to one app and can only call `whoami`, `GET /api/apps/<ap
 | --- | --- | --- |
 | `GET /api/whoami` | any | `{"remote":"moulik","scope":"admin"}` or `{"remote":..,"scope":"publish","app":"x"}` |
 | `GET /api/apps` | admin | `[{app summary, latest}]` |
-| `POST /api/apps` | admin | `{name,title,updater,sparklePublicKey?}` → 201 app. 409 if it exists. `sparklePublicKey` (base64 of 32 raw bytes) is required for sparkle |
+| `POST /api/apps` | admin | `{name,title,updater,sparklePublicKey?,private?}` → 201 app. 409 if it exists. `sparklePublicKey` (base64 of 32 raw bytes) is required for sparkle. `private` defaults to false |
 | `GET /api/apps/<app>` | admin, publish(app) | `{...app, urls, releases: [...]}`, newest first, withdrawn included |
-| `PATCH /api/apps/<app>` | admin | `{title?,sparklePublicKey?}` |
+| `PATCH /api/apps/<app>` | admin | `{title?,sparklePublicKey?,private?}` |
 | `PUT /api/apps/<app>/icon` | admin, publish(app) | raw PNG body, at most 1 MiB and 16-2048 pixels a side → 200 app. Replaces the icon |
 | `DELETE /api/apps/<app>/icon` | admin | → 200 app |
 | `POST /api/apps/<app>/tokens` | admin | `{label}` → 201 `{id,token}`, with the token shown only this once |
 | `GET /api/apps/<app>/tokens` | admin | `[{id,label,createdAt}]` |
 | `DELETE /api/apps/<app>/tokens/<id>` | admin | 204 |
+| `POST /api/apps/<app>/links` | admin | `{label?, expiresAt?}` → 201 `{id,label,createdAt,expiresAt,expired,key,urls}`, with the key shown only this once. `expiresAt` is an ISO time in the next 3660 days, or null (the default) for a link that never expires. `urls` has `page`, `download`, and `downloads`, `feeds` and `betaFeeds` keyed by platform, each with `?key=` |
+| `GET /api/apps/<app>/links` | admin | `[{id,label,createdAt,expiresAt,expired}]` |
+| `DELETE /api/apps/<app>/links/<id>` | admin | 204. The link's URLs answer 404 from then on |
 | `POST /api/apps/<app>/releases/<version>/withdraw` | admin | 200 release. Withdraws every platform of the release |
 | `POST /api/apps/<app>/releases/<version>/restore` | admin | 200 release |
 | `POST /api/apps/<app>/uploads` | admin, publish(app) | start an upload, see below |
 | `PUT /api/apps/<app>/uploads/<id>/files/<name>` | same | raw body stream, checked against the declared size and sha256 → 204 |
 | `POST /api/apps/<app>/uploads/<id>/commit` | same | publish → 201 release |
 
-App views carry `urls`: `page`, `download`, `updateBase`, `icon` when there is one,
+App views carry `private` (true or false) and `urls`: `page`, `download`, `updateBase`, `icon` when there is one,
 `feeds` (`{"mac": ".../appcast.xml", "windows": ".../appcast-windows.xml"}` for sparkle,
 `{"mac": ".../latest-mac.yml", "windows": ".../latest.yml"}` for electron), and `feed`,
 the macOS feed, for older readers. Release views are `release.json` with a `url` on each
@@ -465,14 +501,17 @@ Re-running a commit that already succeeded returns 409 `already_published`.
 | `apps remote add <name> <url>` / `remove <name>` / `list` | manage remotes |
 | `apps login <remote> [--token-stdin]` | prompt for the admin token (hidden), check it with `whoami`, store it |
 | `apps logout <remote>` | forget the token |
-| `apps create <app> --remote <r> --updater sparkle\|electron [--title T] [--kind native\|electron] [--platforms mac,windows]` | create the app on the remote (for sparkle: generate an Ed25519 key pair, keep the private key in the keychain, send the public key) and write `apps.json` with a default build for each platform. `--platforms` defaults to `mac` |
+| `apps create <app> --remote <r> --updater sparkle\|electron [--title T] [--kind native\|electron] [--platforms mac,windows] [--private]` | create the app on the remote (for sparkle: generate an Ed25519 key pair, keep the private key in the keychain, send the public key) and write `apps.json` with a default build for each platform. `--platforms` defaults to `mac`. `--private` makes it a private app and a link labelled `updates` that never expires, and prints the feed URLs with its key. A re-run that finds the app makes no link |
 | `apps init [--repo owner/name] [--signing-dir ~/.config/predictor-release]` | in a repo with `apps.json`: create the GitHub `production` environment, allowed only from `<prefix>*` tags, one rule per `tagPrefix` entry (existing rules stay); set the environment secrets (below) for the platforms in `builds`; write `.github/workflows/release.yml` if missing (calling the reusable workflows when the repo's owner is `Moulik-Budhiraja`, and running the composite actions in its own jobs otherwise); for a public repo, require approval for workflows from every external contributor's fork pull request and say that the runner must allowlist the repo; print what the app must contain for each platform |
 | `apps publish --version X [--platform mac\|windows] [--build N] [--notes-file f] [--minimum-system-version v] [--icon png]` and the platform's files: `--dmg p [--zip p] [--blockmap p]` for macOS, `--installer p [--blockmap p]` for Windows | read `apps.json`, sign the update file for sparkle, upload with progress, commit, set the icon if given (a failure there only warns), print the release. `--platform` defaults to `windows` when `--installer` is given and to `mac` otherwise. A version `X.Y.Z-beta.N` publishes to the beta channel; there's no other switch |
 | `apps icon <png>` / `apps icon --remove` | set the app's icon, or remove it (admin) |
 | `apps releases [--app a --remote r]` | list releases, with their platforms. Logged in it reads the admin API, which includes withdrawn ones; otherwise it follows `releases.json`'s `next` pages |
 | `apps withdraw <version>` / `apps restore <version>` | admin |
 | `apps token create\|list\|revoke` | manage publish tokens for the current app |
-| `apps status [--expect X.Y.Z] [--platform p] [--channel stable\|beta]` | the current app, its remote, and for each platform in `builds` (or just `--platform`) the channel's latest release and whether its live feed matches. `--channel` defaults to the channel of `--expect`, else `stable`. `--json` gives `{..., channel, platforms: [{platform, latest, feed, ok}], ok}`, and the exit code is 1 if any platform is off |
+| `apps visibility [public\|private]` | show whether the app is private, or change it (admin). Going private says how installed copies keep their updates |
+| `apps link create [--label L] [--expires 30d\|12h\|2w\|90m\|2027-01-31\|never]` | make a link (admin) and print its page and feed URLs. `--expires` defaults to `30d` |
+| `apps link list` / `apps link revoke <id>` | list the app's links without their keys, or revoke one (admin) |
+| `apps status [--expect X.Y.Z] [--platform p] [--channel stable\|beta]` | the current app, its remote, and for each platform in `builds` (or just `--platform`) the channel's latest release and whether its live feed matches. `--channel` defaults to the channel of `--expect`, else `stable`. `--json` gives `{..., channel, platforms: [{platform, latest, feed, ok}], ok}`, and the exit code is 1 if any platform is off. It sends the token when there is one, so a private app's feeds answer |
 | `apps build-number <version>` | print the default build for a version |
 
 Secrets that `apps init` sets on the GitHub `production` environment:
@@ -659,7 +698,8 @@ The action's steps, on both platforms:
    more specific one. A beta tag gets its beta build.
 7. The job skips the rest if `scripts/common/published.sh` finds the version live with
    files for its platform in `/<app>/releases/<version>.json`, for example after a local
-   release or a re-run.
+   release or a re-run. It and `check-feed.sh` send `APPS_TOKEN` as a bearer token when
+   it's set, so they can read a private app.
 8. Build the CLI (`npm ci && npm run build` in `$APPS_TOOLING/cli`).
 9. Build, sign and verify (per platform, below).
 10. `scripts/common/release-notes.sh` picks the release notes: `notes-file` when it has

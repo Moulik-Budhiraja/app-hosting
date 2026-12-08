@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parseArgs, type ParseArgsConfig } from "node:util";
-import { buildNumberCommand, iconCommand, releasesCommand, statusCommand, tokenCommand, withdrawCommand } from "./commands/manage.js";
+import { buildNumberCommand, iconCommand, linkCommand, releasesCommand, statusCommand, tokenCommand, visibilityCommand, withdrawCommand } from "./commands/manage.js";
 import { publishCommand } from "./commands/publish.js";
 import { loginCommand, logoutCommand, remoteCommand } from "./commands/remote.js";
 import { createCommand, initCommand } from "./commands/setup.js";
@@ -22,8 +22,9 @@ Remotes (like git: each app lives on one remote):
 
 Setting up an app (run in the app's repo):
   apps create <app> --remote <r> --updater sparkle|electron [--title T] [--kind native|electron]
-              [--platforms mac,windows]
-                                   Register the app and write apps.json (platforms default to mac)
+              [--platforms mac,windows] [--private]
+                                   Register the app and write apps.json (platforms default to mac).
+                                   --private keeps it off the app list, and makes its feed link
   apps init [--repo owner/name] [--signing-dir dir] [--apple-issuer-id id] [--key-id id] [--dry-run]
                                    Connect the GitHub repo: environment, secrets, release workflow
 
@@ -41,6 +42,14 @@ Releasing:
   apps withdraw <version>          Take a release out of the feed (admin)
   apps restore <version>           Put it back (admin)
   apps token create|list|revoke    Publish tokens for this app (admin)
+
+Private apps (admin):
+  apps visibility [public|private] Show or change who can see the app
+  apps link create [--label L] [--expires 30d|12h|2w|2027-01-31|never]
+                                   A link to a private app's page, downloads and feeds (default 30d).
+                                   An app's own feed URL needs one that never expires
+  apps link list                   The app's links, without their keys
+  apps link revoke <id>            Turn a link off
   apps build-number <version>      The default build for a version (1.2.3 → 100200300)
 
 Options for every command:
@@ -69,7 +78,7 @@ const COMMAND_OPTIONS = {
   remote: {},
   login: { "token-stdin": { type: "boolean" } },
   logout: {},
-  create: { remote: { type: "string" }, updater: { type: "string" }, title: { type: "string" }, kind: { type: "string" }, platforms: { type: "string" } },
+  create: { remote: { type: "string" }, updater: { type: "string" }, title: { type: "string" }, kind: { type: "string" }, platforms: { type: "string" }, private: { type: "boolean" } },
   init: {
     repo: { type: "string" },
     "signing-dir": { type: "string" },
@@ -94,6 +103,8 @@ const COMMAND_OPTIONS = {
   withdraw: TARGET,
   restore: TARGET,
   token: { ...TARGET, label: { type: "string" } },
+  link: { ...TARGET, label: { type: "string" }, expires: { type: "string" } },
+  visibility: TARGET,
   icon: { ...TARGET, remove: { type: "boolean" } },
   "build-number": {},
 } as const satisfies Record<string, ParseArgsConfig["options"]>;
@@ -164,7 +175,7 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
         await logoutCommand(deps, out, positionals);
         break;
       case "create":
-        await createCommand(deps, out, positionals, { dir, remote: str("remote"), updater: str("updater"), title: str("title"), kind: str("kind"), platforms: str("platforms") });
+        await createCommand(deps, out, positionals, { dir, remote: str("remote"), updater: str("updater"), title: str("title"), kind: str("kind"), platforms: str("platforms"), private: Boolean(v.private) });
         break;
       case "init":
         if (positionals.length) throw usage("apps init takes no arguments.");
@@ -206,6 +217,12 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
         break;
       case "token":
         await tokenCommand(deps, out, positionals, { dir, app: str("app"), remote: str("remote"), label: str("label") });
+        break;
+      case "link":
+        await linkCommand(deps, out, positionals, { dir, app: str("app"), remote: str("remote"), label: str("label"), expires: str("expires") });
+        break;
+      case "visibility":
+        await visibilityCommand(deps, out, positionals, { dir, app: str("app"), remote: str("remote") });
         break;
       case "icon":
         await iconCommand(deps, out, positionals, { dir, app: str("app"), remote: str("remote"), remove: Boolean(v.remove) });

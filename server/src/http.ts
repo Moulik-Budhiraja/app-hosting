@@ -52,8 +52,9 @@ export function sendHtml(res: ServerResponse, status: number, html: string, head
   });
 }
 
-export function redirect(res: ServerResponse, status: 301 | 302, location: string): void {
-  send(res, status, '', { location, 'cache-control': status === 301 ? 'public, max-age=3600' : 'no-cache' });
+/** A private app's 301 is still cacheable, but only by the browser that asked. */
+export function redirect(res: ServerResponse, status: 301 | 302, location: string, isPrivate = false): void {
+  send(res, status, '', { location, 'cache-control': status === 301 ? `${isPrivate ? 'private' : 'public'}, max-age=3600` : 'no-cache' });
 }
 
 export function sendError(res: ServerResponse, error: HttpError, headers: OutgoingHttpHeaders = {}): void {

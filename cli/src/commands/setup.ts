@@ -1,7 +1,7 @@
 import { access, mkdir, readdir, readFile, writeFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
-import { ApiError, type AppInfo } from "../api.js";
+import { ApiError, type AppInfo, type NewLink } from "../api.js";
 import {
   appFileExists,
   checkAppName,
@@ -112,17 +112,40 @@ export function feedUrls(file: Pick<AppFile, "app" | "remote" | "updater" | "bui
   return Object.fromEntries(platformsOf(file).map((platform) => [platform, feedUrl(file, platform)]));
 }
 
-/** What the app itself must contain to find its updates, for each platform it builds. */
-export function integrationLines(file: Pick<AppFile, "app" | "remote" | "updater" | "builds">, publicKey?: string): string[] {
+/**
+ * How a private app's builds reach their feeds: the link whose URLs they use,
+ * or null when there isn't one yet.
+ */
+export type PrivateFeeds = Pick<NewLink, "key" | "urls"> | null;
+
+/** The placeholder for a private app's feed URL before it has a link. */
+const NEEDS_LINK = "(the feed URL from apps link create --label updates --expires never)";
+
+/**
+ * What the app itself must contain to find its updates, for each platform it builds.
+ * `privateFeeds` is given for a private app, whose feed URLs carry a link's key.
+ */
+export function integrationLines(file: Pick<AppFile, "app" | "remote" | "updater" | "builds">, publicKey?: string, privateFeeds?: PrivateFeeds): string[] {
   const base = `${file.remote.url}/${file.app}`;
   const platforms = platformsOf(file);
   const key = publicKey ?? "(run apps init on the Mac that ran apps create)";
+  const isPrivate = privateFeeds !== undefined;
+  const feed = (platform: Platform) => (isPrivate ? privateFeeds?.urls.feeds[platform] ?? NEEDS_LINK : feedUrl(file, platform));
   const lines: string[] = [];
+  if (isPrivate) {
+    lines.push(
+      privateFeeds
+        ? `${file.app} is private. Its builds find updates through the "updates" link below, which never expires; its key is shown only this once.`
+        : `${file.app} is private. Its builds need a feed URL with a link's key: apps link create --label updates --expires never`,
+      "Anyone with a build can read that key, so revoking the link stops every installed copy's updates.",
+      "",
+    );
+  }
   if (file.updater === "sparkle") {
     if (platforms.includes("mac")) {
       lines.push(
         "On macOS the app needs Sparkle, with these Info.plist keys:",
-        `  SUFeedURL      ${feedUrl(file, "mac")}`,
+        `  SUFeedURL      ${feed("mac")}`,
         `  SUPublicEDKey  ${key}`,
         "and an SPUStandardUpdaterController started at launch.",
       );
@@ -130,7 +153,7 @@ export function integrationLines(file: Pick<AppFile, "app" | "remote" | "updater
     if (platforms.includes("windows")) {
       lines.push(
         "On Windows the app needs WinSparkle, set up at launch with:",
-        `  win_sparkle_set_appcast_url("${feedUrl(file, "windows")}")`,
+        `  win_sparkle_set_appcast_url("${feed("windows")}")`,
         `  win_sparkle_set_eddsa_public_key("${key}")`,
         "  win_sparkle_init()",
         "and must report its version as X.Y.Z (its FileVersion, or win_sparkle_set_app_details).",
@@ -139,7 +162,8 @@ export function integrationLines(file: Pick<AppFile, "app" | "remote" | "updater
   } else {
     lines.push(
       "Point electron-builder at the remote:",
-      `  publish: { provider: generic, url: ${base}/ }`,
+      `  publish: { provider: generic, url: ${isPrivate ? privateFeeds ? `${base}/?key=${privateFeeds.key}` : `${base}/?key=<key from apps link create --label updates --expires never>` : `${base}/`} }`,
+      ...(isPrivate ? ["  electron-updater keeps the URL's ?key= on the feed and the downloads."] : []),
       "and call autoUpdater.checkForUpdatesAndNotify() from electron-updater.",
       "With electron-builder 26, set the version with npm version $VERSION --no-git-tag-version --allow-same-version",
       "  ($env:VERSION on Windows) or --config.extraMetadata.version=$VERSION. It reads -c.extraMetadata.version=…",
@@ -156,7 +180,9 @@ export function integrationLines(file: Pick<AppFile, "app" | "remote" | "updater
       );
     }
   }
-  lines.push(`Download page: ${base}/`);
+  lines.push(isPrivate
+    ? `Download page: ${base}/ answers 404 without a key. Give people links from apps link create.`
+    : `Download page: ${base}/`);
   return lines;
 }
 
@@ -181,10 +207,10 @@ export async function createCommand(
   deps: Deps,
   out: Out,
   positionals: string[],
-  options: { dir: string; remote?: string; updater?: string; title?: string; kind?: string; platforms?: string },
+  options: { dir: string; remote?: string; updater?: string; title?: string; kind?: string; platforms?: string; private?: boolean },
 ): Promise<void> {
   if (positionals.length !== 1) {
-    throw usage("Usage: apps create <app> --remote <remote> --updater sparkle|electron [--title T] [--kind native|electron] [--platforms mac,windows]");
+    throw usage("Usage: apps create <app> --remote <remote> --updater sparkle|electron [--title T] [--kind native|electron] [--platforms mac,windows] [--private]");
   }
   const name = checkAppName(positionals[0]!);
   if (!options.remote) throw usage("Pass --remote <remote>. Each app lives on exactly one remote.");
@@ -225,7 +251,7 @@ export async function createCommand(
   let app: AppInfo;
   let adopted = false;
   try {
-    app = await api.createApp({ name, title, updater, ...(publicKey ? { sparklePublicKey: publicKey } : {}) });
+    app = await api.createApp({ name, title, updater, ...(publicKey ? { sparklePublicKey: publicKey } : {}), ...(options.private ? { private: true } : {}) });
   } catch (error) {
     if (!(error instanceof ApiError) || error.status !== 409) {
       if (createdKey) await deps.secrets.delete(SPARKLE_SERVICE, sparkleAccount(options.remote, name)).catch(() => false);
@@ -242,6 +268,11 @@ export async function createCommand(
     }
     adopted = true;
   }
+  // Outside the try, so the Sparkle key stays: the app exists with its public key.
+  // A re-run after the server is updated finds the app and keeps going.
+  if (!adopted && options.private && app.private !== true) {
+    throw new CliError(`${options.remote} is from before private apps, so it made ${name} public. Update its server, then run apps create again and apps visibility private.`, EXIT.failure, "UNSUPPORTED");
+  }
 
   const file: AppFile = {
     app: name,
@@ -252,6 +283,15 @@ export async function createCommand(
   };
   const path = await writeAppFile(options.dir, file);
 
+  // A private app's builds need a link in their feed URL. A re-run that found the
+  // app already made one, and can't show its key again.
+  const isPrivate = app.private === true;
+  let updatesLink: NewLink | null = null;
+  if (isPrivate && !adopted) updatesLink = await api.createLink(name, { label: "updates", expiresAt: null });
+  if (adopted && Boolean(options.private) !== isPrivate) {
+    out.warn(`${name} already exists on ${options.remote} and is ${isPrivate ? "private" : "public"}. Change it with: apps visibility ${isPrivate ? "public" : "private"}`);
+  }
+
   out.result(
     [
       `${adopted ? "Found" : "Created"} ${name} on ${options.remote} and wrote ${path}.`,
@@ -260,9 +300,18 @@ export async function createCommand(
       `  1. Check the "builds" section of apps.json matches how this app builds.`,
       "  2. Run apps init to connect the GitHub repo.",
       "",
-      ...integrationLines(file, publicKey),
+      ...integrationLines(file, publicKey, isPrivate ? updatesLink : undefined),
     ],
-    { app: { name: app.name, title: app.title, updater: app.updater }, adopted, appsJson: path, file, sparklePublicKey: publicKey ?? null, feed: feedUrl(file, platforms[0]), feeds: feedUrls(file) },
+    {
+      app: { name: app.name, title: app.title, updater: app.updater, private: isPrivate },
+      adopted,
+      appsJson: path,
+      file,
+      sparklePublicKey: publicKey ?? null,
+      feed: updatesLink ? updatesLink.urls.feeds[platforms[0]!] : feedUrl(file, platforms[0]),
+      feeds: updatesLink ? Object.fromEntries(platforms.map((platform) => [platform, updatesLink.urls.feeds[platform]])) : feedUrls(file),
+      updatesLink,
+    },
   );
 }
 
@@ -555,7 +604,7 @@ export async function initCommand(deps: Deps, out: Out, options: InitOptions): P
       isPublic ? `  Fork pull requests now need your approval before their workflows run.` : "",
       "",
       ...(isPublic ? [...publicRepoLines(repo, platforms), ""] : []),
-      ...integrationLines(file, publicKey),
+      ...integrationLines(file, publicKey, app.private ? null : undefined),
     ].filter((line, index, lines) => line !== "" || lines[index - 1] !== ""),
     { dryRun: false, ...summary, tokenId: created.id, revokedTokens: previous.map((token) => token.id) },
   );

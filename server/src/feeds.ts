@@ -76,6 +76,15 @@ export function releasePath(release: Release, file: ReleaseFile): string {
   return `releases/${release.version}/${encodeURIComponent(file.name)}`;
 }
 
+/**
+ * Adds a query, such as a private app's key=…, to a URL that may already have one.
+ * Private apps pass their link key on in every URL they give out this way.
+ */
+export function withQuery(url: string, query: string): string {
+  if (!query) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}${query}`;
+}
+
 function cdata(text: string): string {
   return `<![CDATA[${text.replaceAll(']]>', ']]]]><![CDATA[>')}]]>`;
 }
@@ -88,7 +97,7 @@ export const APPCAST_LIMIT = 10;
  * appcast.xml for Sparkle on macOS, appcast-windows.xml for WinSparkle, and their -beta forms.
  * WinSparkle compares sparkle:version with the app's own version, so it gets the version, not the build.
  */
-export function sparkleAppcast(app: AppRecord, releases: Release[], publicUrl: string, platform: Platform = 'mac', channel: Channel = 'stable'): string {
+export function sparkleAppcast(app: AppRecord, releases: Release[], publicUrl: string, platform: Platform = 'mac', channel: Channel = 'stable', query = ''): string {
   const base = `${publicUrl}/${app.name}/`;
   const items = platformReleases(releases, platform, channel).slice(0, APPCAST_LIMIT).map((release) => {
     const file = downloadFile(release, platform);
@@ -110,7 +119,7 @@ export function sparkleAppcast(app: AppRecord, releases: Release[], publicUrl: s
     }
     const os = platform === 'windows' ? ' sparkle:os="windows"' : '';
     lines.push(
-      `      <enclosure url="${escapeHtml(base + releasePath(release, file))}" length="${file.size}" type="application/octet-stream"${os} sparkle:edSignature="${escapeHtml(file.edSignature ?? '')}"/>`,
+      `      <enclosure url="${escapeHtml(withQuery(base + releasePath(release, file), query))}" length="${file.size}" type="application/octet-stream"${os} sparkle:edSignature="${escapeHtml(file.edSignature ?? '')}"/>`,
       '    </item>',
     );
     return lines.join('\n');
@@ -121,7 +130,7 @@ export function sparkleAppcast(app: AppRecord, releases: Release[], publicUrl: s
     '<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" xmlns:dc="http://purl.org/dc/elements/1.1/">',
     '  <channel>',
     `    <title>${escapeHtml(app.title)}</title>`,
-    `    <link>${escapeHtml(base)}</link>`,
+    `    <link>${escapeHtml(withQuery(base, query))}</link>`,
     `    <description>${escapeHtml(`Updates for ${app.title}`)}</description>`,
     '    <language>en</language>',
     ...items.filter(Boolean),
@@ -135,9 +144,9 @@ export function sparkleAppcast(app: AppRecord, releases: Release[], publicUrl: s
  * electron-updater's feed for a platform's latest release on a channel:
  * latest-mac.yml or beta-mac.yml (the zip), latest.yml or beta.yml (the NSIS
  * installer). Null when there is none. URLs are relative to /<app>/, where the
- * feed is served. Strings are JSON-quoted, which is valid YAML.
+ * feed is served, and carry `query` when given. Strings are JSON-quoted, which is valid YAML.
  */
-export function electronLatest(releases: Release[], platform: Platform = 'mac', channel: Channel = 'stable'): string | null {
+export function electronLatest(releases: Release[], platform: Platform = 'mac', channel: Channel = 'stable', query = ''): string | null {
   const release = platformReleases(releases, platform, channel)[0];
   if (!release) return null;
   const update = fileWithRole(release, platform, platform === 'mac' ? 'zip' : 'installer');
@@ -145,7 +154,7 @@ export function electronLatest(releases: Release[], platform: Platform = 'mac', 
   const blockmap = fileWithRole(release, platform, 'blockmap');
   const info = release.platforms[platform];
   const q = (value: string) => JSON.stringify(value);
-  const url = releasePath(release, update);
+  const url = withQuery(releasePath(release, update), query);
   const lines = [
     `version: ${q(release.version)}`,
     'files:',

@@ -11,6 +11,8 @@ interface Target {
   remote: string;
   url: string;
   updater?: Updater;
+  /** The platforms apps.json builds, when run inside the app's repo. */
+  platforms?: Platform[];
 }
 
 async function target(deps: Deps, options: { dir: string; app?: string; remote?: string }): Promise<Target> {
@@ -20,7 +22,7 @@ async function target(deps: Deps, options: { dir: string; app?: string; remote?:
     return { app: checkAppName(options.app), remote: options.remote, url: remote.url };
   }
   const file = await readAppFile(options.dir);
-  return { app: file.app, remote: file.remote.name, url: file.remote.url, updater: file.updater };
+  return { app: file.app, remote: file.remote.name, url: file.remote.url, updater: file.updater, platforms: platformsOf(file) };
 }
 
 /** Releases newest first: with the API when logged in, else from the public list. */
@@ -142,6 +144,126 @@ export async function tokenCommand(
     return;
   }
   throw usage("Usage: apps token create|list|revoke");
+}
+
+const DURATION_UNITS: Record<string, number> = { m: 60_000, h: 3_600_000, d: 86_400_000, w: 7 * 86_400_000 };
+
+/** --expires 30d, 12h, 2w or 90m from now, a date like 2027-01-31, or never (null). */
+export function parseExpiry(value: string, now = Date.now()): string | null {
+  const trimmed = value.trim().toLowerCase();
+  if (trimmed === "never") return null;
+  const duration = /^(\d{1,5})([mhdw])$/.exec(trimmed);
+  if (duration) {
+    const amount = Number(duration[1]);
+    if (amount === 0) throw usage("--expires must be in the future.");
+    return new Date(now + amount * DURATION_UNITS[duration[2]!]!).toISOString();
+  }
+  if (/^\d{4}-\d{2}-\d{2}([T ][\d:.]+(Z|[+-]\d{2}:?\d{2})?)?$/i.test(value.trim())) {
+    const time = Date.parse(value.trim());
+    if (Number.isFinite(time)) {
+      if (time <= now) throw usage("--expires must be in the future.");
+      return new Date(time).toISOString();
+    }
+  }
+  throw usage(`--expires takes a length like 30d, 12h or 2w, a date like 2027-01-31, or never; not "${value}".`);
+}
+
+/** How long a link lasts when --expires isn't given. */
+export const DEFAULT_LINK_EXPIRY = "30d";
+
+function describeExpiry(expiresAt: string | null): string {
+  return expiresAt ? `expires ${formatDate(expiresAt)} UTC` : "never expires";
+}
+
+export async function linkCommand(
+  deps: Deps,
+  out: Out,
+  positionals: string[],
+  options: { dir: string; app?: string; remote?: string; label?: string; expires?: string },
+): Promise<void> {
+  const [action, ...rest] = positionals;
+  if (action !== "create" && action !== "list" && action !== "ls" && action !== "revoke" && action !== "rm") {
+    throw usage("Usage: apps link create [--label L] [--expires 30d|never] | apps link list | apps link revoke <id>");
+  }
+  if (action === "create" && rest.length) throw usage("Usage: apps link create [--label L] [--expires 30d|never]");
+  if ((action === "revoke" || action === "rm") && rest.length !== 1) throw usage("Usage: apps link revoke <id>");
+  // Check the arguments before asking the server anything.
+  const expiresAt = action === "create" ? parseExpiry(options.expires ?? DEFAULT_LINK_EXPIRY) : null;
+  const where = await target(deps, options);
+  const api = await client(deps, where.remote, where.url);
+  await requireAdmin(deps, api);
+
+  if (action === "create") {
+    const label = options.label?.trim() || "link";
+    const app = await api.getApp(where.app);
+    const link = await api.createLink(where.app, { label, expiresAt });
+    const platforms = where.platforms ?? (["mac", "windows"] as const);
+    const lines = [
+      `Link "${label}" for ${where.app} on ${where.remote}, ${describeExpiry(link.expiresAt)}. Its key is shown only this once.`,
+      `  ${"Page:".padEnd(14)}${link.urls.page}`,
+      ...platforms.map((platform) => `  ${`${PLATFORM_NAMES[platform]} feed:`.padEnd(14)}${link.urls.feeds[platform]}`),
+    ];
+    if (app.private === false) {
+      lines.push("", `${where.app} is public, so it doesn't need a link. Make it private with: apps visibility private`);
+    }
+    if (link.expiresAt) {
+      lines.push("", "An app's feed URL needs a link that never expires: apps link create --label updates --expires never");
+    }
+    out.result(lines, { app: where.app, remote: where.remote, private: app.private ?? null, link });
+    return;
+  }
+  if (action === "list" || action === "ls") {
+    const links = await api.listLinks(where.app);
+    out.result(
+      links.length
+        ? table([
+          ["ID", "LABEL", "CREATED", "EXPIRES"],
+          ...links.map((link) => [link.id, link.label, formatDate(link.createdAt), link.expired ? `expired ${formatDate(link.expiresAt!)}` : link.expiresAt ? formatDate(link.expiresAt) : "never"]),
+        ])
+        : [`No links for ${where.app}.`],
+      { app: where.app, remote: where.remote, links },
+    );
+    return;
+  }
+  await api.revokeLink(where.app, rest[0]!);
+  out.result(`Revoked link ${rest[0]}. Its URLs answer 404 now.`, { app: where.app, remote: where.remote, id: rest[0], revoked: true });
+}
+
+export async function visibilityCommand(
+  deps: Deps,
+  out: Out,
+  positionals: string[],
+  options: { dir: string; app?: string; remote?: string },
+): Promise<void> {
+  const [wanted, ...rest] = positionals;
+  if (rest.length || (wanted !== undefined && wanted !== "public" && wanted !== "private")) {
+    throw usage("Usage: apps visibility [public|private]");
+  }
+  const where = await target(deps, options);
+  const api = await client(deps, where.remote, where.url);
+  if (wanted === undefined) {
+    const app = await api.getApp(where.app);
+    if (app.private === undefined) {
+      throw new CliError(`${where.remote} is from before private apps, so every app on it is public.`, EXIT.failure, "UNSUPPORTED");
+    }
+    const visibility = app.private ? "private" : "public";
+    out.result(`${where.app} is ${visibility}.`, { app: where.app, remote: where.remote, visibility });
+    return;
+  }
+  await requireAdmin(deps, api);
+  const app = await api.updateApp(where.app, { private: wanted === "private" });
+  if (app.private === undefined) {
+    throw new CliError(`${where.remote} is from before private apps and ignored the change. Update its server first.`, EXIT.failure, "UNSUPPORTED");
+  }
+  const lines = wanted === "private"
+    ? [
+      `${where.app} is private. It's off ${where.url}/, and its page, downloads and feeds answer 404 without a link.`,
+      "Installed copies whose feed URL has no key stop getting updates. Ship a build whose feed URL comes from:",
+      "  apps link create --label updates --expires never",
+      "and give people download links with apps link create.",
+    ]
+    : [`${where.app} is public again, and listed on ${where.url}/. Its links keep working.`];
+  out.result(lines, { app: where.app, remote: where.remote, visibility: wanted });
 }
 
 export async function iconCommand(
