@@ -67,7 +67,7 @@ out.command = b.command;
 if (platform === 'ios') {
   if (!str(b.archive) || !b.archive.replace(/\/+$/, '').endsWith('.xcarchive')) fail(`${where}.archive must be the path of the built .xcarchive`);
   out.archive = b.archive.replace(/\/+$/, '');
-  out.ipa_name = b.ipaName ?? out.archive.split('/').pop().replace(/\.xcarchive$/, '');
+  out.ipa_name = b.ipaName ?? out.archive.split('/').pop().replace(/\.xcarchive$/, '').replace(/\s+/g, '');
   if (!/^[A-Za-z0-9._-]+$/.test(out.ipa_name) || out.ipa_name.startsWith('.')) fail(`${where}.ipaName may only use letters, digits, . _ and -`);
   if (b.icon != null && !(str(b.icon) && b.icon.toLowerCase().endsWith('.png'))) fail(`${where}.icon must be the path of a PNG`);
   out.icon = b.icon ?? '';

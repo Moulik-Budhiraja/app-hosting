@@ -5,8 +5,9 @@
 #   scripts/common/check-feed.sh <remote url> <app> <sparkle|electron> <mac|windows|ios> <version>
 #
 # A beta (X.Y.Z-beta.N) is checked on its platform's beta feed, and any other
-# version on the stable one. iOS has no feed, so its latest.json is checked. DESIGN.md lists the feeds. Sends APPS_TOKEN when
-# it's set, which a private app's feed needs.
+# version on the stable one. iOS has no feed, so its latest.json is checked.
+# DESIGN.md lists the feeds. Sends APPS_TOKEN when it's set, which a private
+# app's feed needs.
 set -euo pipefail
 # shellcheck source=scripts/common/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"

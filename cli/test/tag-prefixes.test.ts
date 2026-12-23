@@ -57,6 +57,7 @@ test("read-config reads builds.ios", () => {
   const good = read(ios);
   assert.equal(good.code, 0, good.stderr);
   for (const line of ["archive=build/A.xcarchive", "ipa_name=Draw", "icon="]) assert.ok(good.lines.includes(line), line);
+  assert.ok(read({ ...ios, archive: "build/My App.xcarchive", ipaName: undefined }).lines.includes("ipa_name=MyApp"));
   assert.match(read({ ...ios, kind: "electron" }).stderr, /kind must be "native"/);
   assert.match(read({ ...ios, archive: "build/A.app" }).stderr, /built \.xcarchive/);
   assert.notEqual(read({ ...ios, archive: "../A.xcarchive" }).code, 0);
