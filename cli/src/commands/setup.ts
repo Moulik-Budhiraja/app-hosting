@@ -50,7 +50,7 @@ export function actionSecretInputs(platform: Platform, updater: Updater): [strin
   // iOS has no Sparkle key: Apple's own signature covers its files.
   if (platform === "ios") {
     return [["apps-token", "APPS_TOKEN"], ["ios-certificate-base64", "IOS_CERTIFICATE_BASE64"], ["ios-certificate-password", "IOS_CERTIFICATE_PASSWORD"],
-      ["ios-profile-base64", "IOS_PROFILE_BASE64"]];
+      ["ios-profile-base64", "IOS_PROFILE_BASE64"], ["ios-extension-profiles-base64", "IOS_EXTENSION_PROFILES_BASE64"]];
   }
   const signing: [string, string][] = platform === "mac"
     ? [["apple-certificate-base64", "APPLE_CERTIFICATE_BASE64"], ["apple-certificate-password", "APPLE_CERTIFICATE_PASSWORD"],
@@ -377,7 +377,8 @@ async function findSigningFiles(dir: string, keyId?: string): Promise<SigningFil
 
 /**
  * What signs an iOS app: a distribution certificate, and the app's own ad hoc
- * profile, which lists the devices that can install it.
+ * profile, which lists the devices that can install it. Each of its extensions
+ * has a profile too, in <app>.<anything>.mobileprovision.
  */
 async function readIosSigning(dir: string, app: string): Promise<{ profile: string; secrets: Record<string, string> }> {
   const files = { certificate: join(dir, "ios-distribution.p12"), password: join(dir, "ios-distribution-password"), profile: join(dir, `${app}.mobileprovision`) };
@@ -386,12 +387,15 @@ async function readIosSigning(dir: string, app: string): Promise<{ profile: stri
   if (missing.length) {
     throw new CliError(`Missing iOS signing files in ${dir}: ${missing.join(", ")}. Pass --signing-dir.`, EXIT.usage, "MISSING_SIGNING_FILES");
   }
+  const extensions = (await readdir(dir)).filter((name) => name.startsWith(`${app}.`) && name.endsWith(".mobileprovision") && name !== `${app}.mobileprovision`).sort();
+  const extensionProfiles = await Promise.all(extensions.map(async (name) => (await readFile(join(dir, name))).toString("base64")));
   return {
     profile: files.profile,
     secrets: {
       IOS_CERTIFICATE_BASE64: (await readFile(files.certificate)).toString("base64"),
       IOS_CERTIFICATE_PASSWORD: (await readFile(files.password, "utf8")).replace(/[\r\n]+/g, ""),
       IOS_PROFILE_BASE64: (await readFile(files.profile)).toString("base64"),
+      ...(extensions.length ? { IOS_EXTENSION_PROFILES_BASE64: extensionProfiles.join("\n") } : {}),
     },
   };
 }
