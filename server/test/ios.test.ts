@@ -179,6 +179,24 @@ describe('iOS releases', () => {
     assert.deepEqual([only.status, only.headers.get('location')], [302, 'releases/1.0.0/App-1.0.0.dmg']);
   });
 
+  test('/download keeps the key and channel when only iOS has the newer beta', async () => {
+    const created = await api(h, 'POST', '/api/apps', { name: 'apart', title: 'Apart', updater: 'sparkle', sparklePublicKey: keys.publicKey, private: true });
+    assert.equal(created.status, 201);
+    assert.equal((await mac('apart', '1.0.0')).status, 201);
+    assert.equal((await ios('apart', '1.1.0-beta.1')).status, 201);
+    const { key } = await json(await api(h, 'POST', '/api/apps/apart/links', { label: 'x' }));
+    const get = (path: string) => fetch(`${h.base}/apart/${path}`, { headers: { 'user-agent': MAC_UA }, redirect: 'manual' });
+    const dmg = `releases/1.0.0/App-1.0.0.dmg?key=${key}`;
+
+    const html = (await (await get(`download?channel=beta&key=${key}`)).text()).replaceAll('&amp;', '&');
+    assert.ok(html.includes(`href="${dmg}" data-ios="./?platform=ios&channel=beta&key=${key}"`));
+    assert.ok((await (await get(`?platform=ios&channel=beta&key=${key}`)).text()).includes('Version 1.1.0-beta.1'));
+    // The stable channel has nothing for an iPad, and /download/mac always gives the Mac file.
+    assert.equal((await get(`download?key=${key}`)).headers.get('location'), dmg);
+    for (const query of ['', 'channel=beta&']) assert.equal((await get(`download/mac?${query}key=${key}`)).headers.get('location'), `../${dmg}`);
+    assert.equal((await get('download?channel=beta')).status, 404);
+  });
+
   test("the page's script is the one its security policy allows", async () => {
     for (const path of ['/both/', '/both/?platform=ios']) {
       const res = await fetch(`${h.base}${path}`, { headers: { 'user-agent': MAC_UA } });
