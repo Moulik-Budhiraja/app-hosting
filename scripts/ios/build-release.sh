@@ -96,7 +96,9 @@ left=$(( (expires_at - $(date +%s)) / 86400 ))
 (( left > 30 )) || echo "::warning::The iOS profile expires on ${expires%T*}. Installed copies stop opening then; ship a build with a new profile first."
 note "profile: $(plist "$work/profile.plist" Name), $(plutil -extract ProvisionedDevices raw -o - "$work/profile.plist") devices, until ${expires%T*}"
 cp "$profile" "$app/embedded.mobileprovision"
-plutil -extract Entitlements json -o "$work/allowed.json" "$work/profile.plist"
+# In two steps: some versions of plutil refuse JSON for a file with dates in it, even for a part without any.
+plutil -extract Entitlements xml1 -o "$work/allowed.plist" "$work/profile.plist"
+plutil -convert json -o "$work/allowed.json" "$work/allowed.plist"
 if [[ -n $entitlements ]]; then
   [[ -f $entitlements ]] || die "$entitlements doesn't exist"
   plutil -convert json -o "$work/asked.json" "$entitlements"
