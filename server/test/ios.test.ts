@@ -88,6 +88,13 @@ describe('iOS releases', () => {
     await api(h, 'POST', '/api/apps/both/releases/1.0.0/restore');
   });
 
+  test("the manifest has the build the release was published with, not the version's default", async () => {
+    assert.equal((await api(h, 'POST', '/api/apps', { name: 'custom', title: 'Custom', updater: 'sparkle', sparklePublicKey: keys.publicKey })).status, 201);
+    assert.equal((await ios('custom', '2.0.0-beta.3', { build: 4711 })).status, 201);
+    const xml = await (await fetch(`${h.base}/custom/releases/2.0.0-beta.3/manifest.plist`)).text();
+    assert.ok(xml.includes('<key>bundle-version</key><string>4711</string>'), xml);
+  });
+
   test('the page installs on an iPhone, and says where to go anywhere else', async () => {
     const phone = await page('/both/', IPHONE_UA);
     const button = /<a class="button" id="install" href="([^"]+)">/.exec(phone);
