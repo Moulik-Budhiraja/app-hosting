@@ -29,7 +29,7 @@ describe('iOS releases', () => {
 
   before(async () => {
     h = await startServer();
-    for (const [name, extra] of [['both', {}], ['secret', { private: true }], ['phone', {}], ['early', {}], ['maconly', {}]] as const) {
+    for (const [name, extra] of [['both', {}], ['secret', { private: true }], ['phone', {}], ['early', {}], ['split', {}], ['maconly', {}]] as const) {
       const res = await api(h, 'POST', '/api/apps', { name, title: `R&D ${name}`, updater: 'sparkle', sparklePublicKey: keys.publicKey, ...extra });
       assert.equal(res.status, 201);
     }
@@ -157,6 +157,26 @@ describe('iOS releases', () => {
     const moved = /data-ios="([^"]+)"/.exec(start)![1]!.replaceAll('&amp;', '&');
     assert.equal(moved, `?platform=ios&channel=beta&key=${key}`);
     assert.ok((await page(`/hush/${moved}`, MAC_UA)).includes('Version 1.0.0-beta.2'));
+  });
+
+  test('/download tells an iPad from a Mac, and sends everything else straight to the file', async () => {
+    for (const version of ['1.0.0', '1.1.0-beta.1']) for (const publishIt of [mac, ios]) assert.equal((await publishIt('split', version)).status, 201);
+    const get = (query: string, ua: string) => fetch(`${h.base}/split/download${query}`, { headers: { 'user-agent': ua }, redirect: 'manual' });
+    const res = await get('', MAC_UA);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get('vary'), 'User-Agent');
+    const html = await res.text();
+    assert.match(html, /id="file" href="releases\/1\.0\.0\/App-1\.0\.0\.dmg" data-ios="\.\/\?platform=ios"/);
+    const hash = createHash('sha256').update(/<script>(.*?)<\/script>/s.exec(html)![1]!).digest('base64');
+    assert.ok(res.headers.get('content-security-policy')!.includes(`script-src 'sha256-${hash}'`));
+    assert.match(await (await get('?channel=beta', MAC_UA)).text(), /App-1\.1\.0-beta\.1\.dmg" data-ios="\.\/\?platform=ios&amp;channel=beta"/);
+    for (const ua of ['curl/8.7.1', 'Updater/1 CFNetwork/3826 Darwin/24.6.0']) {
+      const direct = await get('', ua);
+      assert.deepEqual([direct.status, direct.headers.get('location')], [302, 'releases/1.0.0/App-1.0.0.dmg']);
+    }
+    // Without an iOS release there's nothing to tell apart.
+    const only = await fetch(`${h.base}/maconly/download`, { headers: { 'user-agent': MAC_UA }, redirect: 'manual' });
+    assert.deepEqual([only.status, only.headers.get('location')], [302, 'releases/1.0.0/App-1.0.0.dmg']);
   });
 
   test("the page's script is the one its security policy allows", async () => {

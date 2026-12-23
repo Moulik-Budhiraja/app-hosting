@@ -276,7 +276,7 @@ Everything outside `/api` is public and read-only. These are all of it:
 | `GET /<app>/releases/<version>/<file>` | artifact, with `Content-Length`, `ETag` and Range support |
 | `GET /<app>/releases/<version>/manifest.plist` | the manifest iOS reads to install a live release; 404 if it has no iOS files. Built when asked for, so it isn't among the release's files |
 | `GET /<app>/icon.png` | the app's icon. Pages link to `icon.png?v=<first 12 hex of its sha256>`, which is cached for good; without a matching `v` it's `no-cache` |
-| `GET /<app>/download` | 302 to the visitor's platform's download, see below |
+| `GET /<app>/download` | the visitor's platform's download, nearly always a 302, see below |
 | `GET /<app>/download/mac` | 302 to the latest macOS DMG |
 | `GET /<app>/download/windows` | 302 to the latest Windows installer |
 | `GET /<app>/download/ios` | 302 to the latest `.ipa` |
@@ -333,8 +333,9 @@ public app private breaks updates for installed copies whose feed URL has no key
 `iPhone`, `iPad` or `iPod` means `ios`, and any other `Macintosh`, `Mac OS X` or
 `Darwin` means `mac`. Safari on an iPad says it's a Mac, see "Download page". `/download`
 sends an iPhone to the page (`./?platform=ios`), since a downloaded `.ipa` can't be
-installed there. It sends a known platform to
-its download, or to the download page (`./`) if the app has no release for it. Any other
+installed there. When the app has an iOS release too, a browser that says `Macintosh` gets a
+small page that starts the Mac download, or moves an iPad to the iOS page. It sends any
+other known platform to its download, or to the download page (`./`) if the app has no release for it. Any other
 User-Agent (curl, Linux, bots) gets macOS when the app has a macOS release, and Windows
 otherwise, so `curl -L .../download` keeps returning the DMG. Responses that depend on
 the User-Agent send `Vary: User-Agent` and `Cache-Control: no-cache`.
@@ -368,7 +369,7 @@ with only betas isn't listed, and `feeds` are the stable feeds.
 Pages follow the Paper file "app-hosting — Download pages redesign": one column, the
 system font, light and dark from `prefers-color-scheme`, and a narrow layout under 600px.
 An app without an icon gets a tile with its initial. Their CSP allows inline styles and
-images from the same origin only, plus one inline script by its hash (see iOS below).
+images from the same origin only, plus one inline script by its hash where a page needs one (see iOS below).
 
 `/<app>/` shows one platform: `?platform=mac`, `windows` or `ios` when given and the
 app has a live release for it, otherwise the visitor's platform when the app has one,

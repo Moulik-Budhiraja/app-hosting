@@ -9,7 +9,7 @@ import { FEEDS, MANIFEST, PLATFORM_NAMES, detectPlatform, feedName, downloadFile
 import { serveReleaseFile } from './files.ts';
 import { iconVersion, removeIcon, setIcon } from './icons.ts';
 import { HttpError, badRequest, isObject, notFound, readJson, redirect, send, sendError, sendHtml, sendJson, sendNoContent, splitPath } from './http.ts';
-import { IPAD_SCRIPT, appPage, indexPage } from './pages.ts';
+import { DOWNLOAD_SCRIPT, IPAD_SCRIPT, appPage, downloadPage, indexPage } from './pages.ts';
 import { isSparklePublicKey } from './sparkle.ts';
 import { Store, isAppName } from './store.ts';
 import type { AppRecord, LinkRecord, Platform, Release } from './store.ts';
@@ -246,9 +246,15 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     if (visitor && !available.includes(visitor)) return send(res, 302, '', { location: withQuery(withQuery('./', beta), key), ...headers });
     const platform = visitor ?? available[0]!;
     // An iPhone can't install a downloaded .ipa. The page has the button that installs it.
-    if (platform === 'ios') return send(res, 302, '', { location: withQuery(withQuery('./?platform=ios', beta), key), ...headers });
+    const ios = withQuery(withQuery('./?platform=ios', beta), key);
+    if (platform === 'ios') return send(res, 302, '', { location: ios, ...headers });
     const latest = platformReleases(releases, platform, channel)[0]!;
-    return send(res, 302, '', { location: withQuery(releasePath(latest, downloadFile(latest, platform)!), key), ...headers });
+    const file = withQuery(releasePath(latest, downloadFile(latest, platform)!), key);
+    // A browser on an iPad says it's a Mac, and only a page can tell them apart.
+    if (/Macintosh/.test(req.headers['user-agent'] ?? '') && available.includes('ios') && platform === 'mac') {
+      return sendHtml(res, 200, downloadPage(app, file, ios, key), headers, DOWNLOAD_SCRIPT);
+    }
+    return send(res, 302, '', { location: file, ...headers });
   }
 
   const feed = Object.hasOwn(FEEDS[app.updater], route) ? FEEDS[app.updater][route] : undefined;

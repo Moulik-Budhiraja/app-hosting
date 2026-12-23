@@ -142,6 +142,9 @@ function formatSystem(platform: Platform, version: string): string {
  */
 export const IPAD_SCRIPT = "if(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1){const ios=document.querySelector('[data-ios]');if(ios)location.replace(ios.dataset.ios);const install=document.getElementById('install');if(install){install.hidden=false;document.getElementById('open').hidden=true;for(const older of document.querySelectorAll('[data-install]'))older.href=older.dataset.install}}";
 
+/** Sends a Mac on to its download and an iPad to the iOS page. Fixed text, like IPAD_SCRIPT. */
+export const DOWNLOAD_SCRIPT = "const file=document.getElementById('file');location.replace(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1?file.dataset.ios:file.href)";
+
 const BUTTON_LABELS: Record<Platform, string> = { mac: 'Download for Mac', windows: 'Download for Windows', ios: 'Install' };
 const ALSO_LABELS: Record<Platform, string> = { mac: 'Also for Mac', windows: 'Also for Windows', ios: 'Also for iPhone and iPad' };
 
@@ -176,6 +179,13 @@ export function pagePlatform(releases: Release[], requested: Platform | null, vi
     if (candidate && available.includes(candidate)) return candidate;
   }
   return null;
+}
+
+/** What /download answers a Mac when the app is on iOS too, since the Mac may be an iPad. Both URLs are relative. */
+export function downloadPage(app: AppRecord, file: string, ios: string, query = ''): string {
+  const body = `<header class="app">${appIcon(app, '', query)}<div class="info"><h1>${escapeHtml(app.title)}</h1><p class="meta">Your download is starting</p></div>`
+    + `<div class="get"><a class="button" id="file" href="${escapeHtml(file)}" data-ios="${escapeHtml(ios)}">${DOWNLOAD_ICON}${BUTTON_LABELS.mac}</a></div></header><script>${DOWNLOAD_SCRIPT}</script>`;
+  return page(`Download ${app.title}`, body);
 }
 
 /**
