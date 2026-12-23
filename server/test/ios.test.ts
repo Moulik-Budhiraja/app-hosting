@@ -78,7 +78,7 @@ describe('iOS releases', () => {
     const xml = await res.text();
     assert.ok(xml.includes(`<string>${PUBLIC_URL}/both/releases/1.0.0/App-1.0.0.ipa</string>`));
     assert.ok(xml.includes('<key>bundle-identifier</key><string>dev.example.App</string>'));
-    assert.ok(xml.includes('<key>bundle-version</key><string>1.0.0</string>'));
+    assert.ok(xml.includes('<key>bundle-version</key><string>100000000</string>'));
     assert.ok(xml.includes('<string>R&amp;D both</string>'));
     assert.equal((await fetch(`${h.base}/maconly/releases/1.0.0/manifest.plist`)).status, 404);
     assert.equal((await fetch(`${h.base}/both/releases/9.0.0/manifest.plist`)).status, 404);

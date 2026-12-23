@@ -119,7 +119,7 @@ export function installManifest(app: AppRecord, release: Release, publicUrl: str
     '      <key>metadata</key>',
     '      <dict>',
     `        <key>bundle-identifier</key><string>${escapeHtml(bundle)}</string>`,
-    `        <key>bundle-version</key><string>${escapeHtml(release.version)}</string>`,
+    `        <key>bundle-version</key><string>${release.build}</string>`,
     '        <key>kind</key><string>software</string>',
     `        <key>title</key><string>${escapeHtml(app.title)}</string>`,
     '      </dict>',

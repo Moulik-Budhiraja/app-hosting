@@ -274,7 +274,7 @@ Everything outside `/api` is public and read-only. These are all of it:
 | `GET /<app>/releases.json` | one page of live releases, newest first: `{"releases": [...], "next": <url> \| null}`, see below |
 | `GET /<app>/releases/<version>.json` | one live release, stable or beta; 404 if it doesn't exist or is withdrawn |
 | `GET /<app>/releases/<version>/<file>` | artifact, with `Content-Length`, `ETag` and Range support |
-| `GET /<app>/releases/<version>/manifest.plist` | the manifest iOS reads to install a live release; 404 if it has no iOS files. Built when asked for, so it isn't among the release's files |
+| `GET /<app>/releases/<version>/manifest.plist` | the manifest iOS reads to install a live release, with its bundle ID and build number; 404 if it has no iOS files. Built when asked for, so it isn't among the release's files |
 | `GET /<app>/icon.png` | the app's icon. Pages link to `icon.png?v=<first 12 hex of its sha256>`, which is cached for good; without a matching `v` it's `no-cache` |
 | `GET /<app>/download` | the visitor's platform's download, nearly always a 302, see below |
 | `GET /<app>/download/mac` | 302 to the latest macOS DMG |
