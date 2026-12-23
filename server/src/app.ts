@@ -199,6 +199,7 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     const html = appPage(config.remoteName, app, releases, {
       requested: isPlatform(requested) ? requested : null,
       visitor: detectPlatform(req.headers['user-agent']),
+      channel: requestedChannel(query),
     }, key, config.publicUrl);
     return sendHtml(res, 200, html, { vary: 'User-Agent' }, IPAD_SCRIPT);
   }
@@ -241,10 +242,11 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     const visitor = detectPlatform(req.headers['user-agent']);
     const headers = { vary: 'User-Agent', 'cache-control': 'no-cache' };
     // A visitor on a platform the app doesn't ship for sees the page, which says what it does ship for.
-    if (visitor && !available.includes(visitor)) return send(res, 302, '', { location: withQuery('./', key), ...headers });
+    const beta = channel === 'beta' ? 'channel=beta' : '';
+    if (visitor && !available.includes(visitor)) return send(res, 302, '', { location: withQuery(withQuery('./', beta), key), ...headers });
     const platform = visitor ?? available[0]!;
     // An iPhone can't install a downloaded .ipa. The page has the button that installs it.
-    if (platform === 'ios') return send(res, 302, '', { location: withQuery('./?platform=ios', key), ...headers });
+    if (platform === 'ios') return send(res, 302, '', { location: withQuery(withQuery('./?platform=ios', beta), key), ...headers });
     const latest = platformReleases(releases, platform, channel)[0]!;
     return send(res, 302, '', { location: withQuery(releasePath(latest, downloadFile(latest, platform)!), key), ...headers });
   }

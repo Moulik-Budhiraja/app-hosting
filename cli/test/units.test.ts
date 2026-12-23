@@ -142,7 +142,7 @@ test("apps.json builds.ios goes with either updater", () => {
   const file = validateAppFile({ ...base, builds: { mac: nativeFile.build, ios } });
   assert.deepEqual(platformsOf(file), ["mac", "ios"]);
   assert.deepEqual(file.builds.ios, { ...ios, ipaName: "ScreenDraw-iOS" });
-  assert.deepEqual(withIos({ ...ios, ipaName: "Draw", icon: "icon.png" }, { updater: "electron" }).builds.ios, { ...ios, ipaName: "Draw", icon: "icon.png" });
+  assert.deepEqual(withIos({ ...ios, ipaName: "Draw", entitlements: "Draw.entitlements", icon: "icon.png" }, { updater: "electron" }).builds.ios, { ...ios, ipaName: "Draw", entitlements: "Draw.entitlements", icon: "icon.png" });
   assert.throws(() => withIos({ ...ios, kind: "electron" }), /builds\.ios\.kind must be "native"/);
   assert.throws(() => withIos({ ...ios, archive: "build/Draw.app" }), /must be the path of an \.xcarchive/);
   assert.throws(() => withIos({ ...ios, archive: "../Draw.xcarchive" }), /inside the repo/);

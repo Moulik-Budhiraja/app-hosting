@@ -10,7 +10,7 @@
 # empty when there are none), kind, command. For mac native builds:
 # app_path, entitlements, dmg_name; for mac electron builds: dmg, zip,
 # blockmap. For windows: installer, blockmap, minimum_system_version, icon. For
-# ios: archive, ipa_name, icon.
+# ios: archive, ipa_name, entitlements, icon.
 # Artifact paths may still contain {version}. A legacy top-level "build" reads
 # as builds.mac. The checks live in read-config.mjs. Needs node.
 set -euo pipefail

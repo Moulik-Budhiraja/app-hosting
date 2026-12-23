@@ -56,12 +56,45 @@ test("read-config reads builds.ios", () => {
   const ios = { kind: "native", command: "./build-ios.sh", archive: "build/A.xcarchive", ipaName: "Draw" };
   const good = read(ios);
   assert.equal(good.code, 0, good.stderr);
-  for (const line of ["archive=build/A.xcarchive", "ipa_name=Draw", "icon="]) assert.ok(good.lines.includes(line), line);
+  for (const line of ["archive=build/A.xcarchive", "ipa_name=Draw", "entitlements=", "icon="]) assert.ok(good.lines.includes(line), line);
   assert.ok(read({ ...ios, archive: "build/My App.xcarchive", ipaName: undefined }).lines.includes("ipa_name=MyApp"));
   assert.match(read({ ...ios, kind: "electron" }).stderr, /kind must be "native"/);
   assert.match(read({ ...ios, archive: "build/A.app" }).stderr, /built \.xcarchive/);
   assert.notEqual(read({ ...ios, archive: "../A.xcarchive" }).code, 0);
   assert.match(read({ ...ios, ipaName: "a b" }).stderr, /ipaName/);
+});
+
+test("an iOS app is signed with what it asks for, as far as the profile allows", () => {
+  const profile = {
+    "application-identifier": "TEAM123456.dev.example.App", "com.apple.developer.team-identifier": "TEAM123456", "get-task-allow": false,
+    "beta-reports-active": true, "keychain-access-groups": ["TEAM123456.*", "com.apple.token"], "aps-environment": "production",
+    "com.apple.developer.icloud-services": "*", "com.apple.developer.icloud-container-identifiers": ["iCloud.dev.example.App"],
+  };
+  const run = (asked?: Record<string, unknown>) => {
+    const paths = [join(dir, "allowed.json"), join(dir, "asked.json")] as const;
+    writeFileSync(paths[0], JSON.stringify(profile));
+    if (asked) writeFileSync(paths[1], JSON.stringify(asked));
+    return spawnSync(process.execPath, [script("../ios/entitlements.mjs"), paths[0], "dev.example.App", ...(asked ? [paths[1]] : [])], { encoding: "utf8" });
+  };
+  const identity = { "application-identifier": "TEAM123456.dev.example.App", "get-task-allow": false, "com.apple.developer.team-identifier": "TEAM123456" };
+  // Nothing the profile merely allows, wildcards included, gets into the app.
+  assert.deepEqual(JSON.parse(run().stdout), identity);
+  assert.deepEqual(JSON.parse(run({
+    "get-task-allow": true, "aps-environment": "development", "keychain-access-groups": ["$(AppIdentifierPrefix)dev.example.shared"],
+    "com.apple.developer.icloud-services": ["CloudKit"], "com.apple.developer.icloud-container-identifiers": ["iCloud.$(CFBundleIdentifier)"],
+  }).stdout), {
+    ...identity, "aps-environment": "production", "keychain-access-groups": ["TEAM123456.dev.example.shared"],
+    "com.apple.developer.icloud-services": ["CloudKit"], "com.apple.developer.icloud-container-identifiers": ["iCloud.dev.example.App"],
+  });
+  for (const [asked, message] of [
+    [{ "com.apple.developer.healthkit": true }, /doesn't allow com\.apple\.developer\.healthkit/],
+    [{ "com.apple.developer.icloud-container-identifiers": ["iCloud.other"] }, /to be \["iCloud\.other"\]/],
+    [{ "keychain-access-groups": ["$(SOMETHING)x"] }, /can't fill in \$\(SOMETHING\)/],
+  ] as const) {
+    const refused = run(asked);
+    assert.equal(refused.status, 1);
+    assert.match(refused.stderr, message);
+  }
 });
 
 test("check-tag with one prefix works as before", () => {

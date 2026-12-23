@@ -64,6 +64,7 @@ export interface IosBuild {
   command: string;
   archive: string;
   ipaName: string;
+  entitlements?: string;
   icon?: string;
 }
 
@@ -227,8 +228,9 @@ function parseIosBuild(build: Record<string, unknown>, field: string): IosBuild 
   if (!archive.endsWith(".xcarchive")) throw bad(`${field}.archive must be the path of an .xcarchive.`);
   const ipaName = optionalText(build.ipaName, `${field}.ipaName`) ?? baseName(archive).replace(/\.xcarchive$/, "").replace(/\s+/g, "");
   if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(ipaName)) throw bad(`${field}.ipaName may only contain letters, digits, dots, dashes and underscores.`);
+  const entitlements = optionalRepoPath(build.entitlements ?? undefined, `${field}.entitlements`);
   const icon = optionalRepoPath(build.icon, `${field}.icon`);
-  return { kind: "native", command: text(build.command, `${field}.command`), archive, ipaName, ...(icon ? { icon } : {}) };
+  return { kind: "native", command: text(build.command, `${field}.command`), archive, ipaName, ...(entitlements ? { entitlements } : {}), ...(icon ? { icon } : {}) };
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {

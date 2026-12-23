@@ -20,7 +20,7 @@ you change a contract here, change every part that uses it.
   `release-ios.yml` are reusable workflows that wrap them for apps under `Moulik-Budhiraja`. They use `scripts/common/`
   (`read-config.mjs` and its `read-config.sh` wrapper, `check-tag.sh`, `published.sh`,
   `check-feed.sh`, `build-env.mjs`, `with-build-secrets.mjs`),
-  `scripts/mac/*.sh`, `scripts/windows/*.ps1` and `scripts/ios/build-release.sh`.
+  `scripts/mac/*.sh`, `scripts/windows/*.ps1` and `scripts/ios/`.
 - `skills/mac-app-release/SKILL.md`: tells agents to use all of the above instead of
   building release setups by hand. It covers Windows and iOS too, despite the name.
 
@@ -179,6 +179,9 @@ Electron builds on either platform, with electron-builder 26 (seen on the Window
   The workflow puts the ad hoc profile in the app, signs it, packs
   `<ipaName>-<version>.ipa` and publishes that.
 - `ipaName` defaults to the archive's name.
+- `entitlements` (optional): the app's `.entitlements` file, for apps with capabilities
+  such as push or iCloud. The workflow fills in `$(AppIdentifierPrefix)` and
+  `$(CFBundleIdentifier)`, and fails if the profile doesn't allow something in it.
 - `icon` (optional): a PNG for the download page, as on Windows. Only iOS-only apps need it.
 - Apps with extensions (`.appex`) aren't supported yet, since each needs a profile of its own.
 
@@ -385,7 +388,9 @@ checks for a touch screen: it moves an iPad from the Mac page to the iOS one, an
 the button there. A page opened with `?platform=mac` stays put.
 
 The pages and the app list never show a beta. People who should run one get its link:
-`download/<platform>?channel=beta`, or the file's own URL.
+`download/<platform>?channel=beta`, or the file's own URL. iOS installs only from a page,
+so there the link is `?platform=ios&channel=beta`, and that page shows the beta channel.
+`download?channel=beta` sends an iPhone to it.
 
 ### Feeds
 
@@ -837,8 +842,9 @@ Its build steps, in `scripts/ios/build-release.sh`:
 3. Check the profile: it has to be ad hoc, for this bundle ID, and not expired. The run
    warns when it has 30 days or less left. Then embed it in the app.
 4. Import the certificate into a keychain of its own, pick the identity the profile
-   names, and sign the frameworks and then the app, with the profile's entitlements
-   except its keychain groups. The keychain is deleted at the end.
+   names, and sign the frameworks and then the app. `entitlements.mjs` gives the app its
+   identity from the profile and what `entitlements` asks for. A profile's own list isn't
+   signed in, because it holds wildcards and things the app never asked for. The keychain is deleted at the end.
 5. Verify the signature, and pack `dist/apps-release/<ipaName>-<version>.ipa`.
 6. Publish with `--ipa`, `--bundle-id`, `--minimum-system-version` from
    `MinimumOSVersion`, and `--icon` from `builds.ios.icon` when set.

@@ -29,7 +29,7 @@ describe('iOS releases', () => {
 
   before(async () => {
     h = await startServer();
-    for (const [name, extra] of [['both', {}], ['secret', { private: true }], ['phone', {}], ['maconly', {}]] as const) {
+    for (const [name, extra] of [['both', {}], ['secret', { private: true }], ['phone', {}], ['early', {}], ['maconly', {}]] as const) {
       const res = await api(h, 'POST', '/api/apps', { name, title: `R&D ${name}`, updater: 'sparkle', sparklePublicKey: keys.publicKey, ...extra });
       assert.equal(res.status, 201);
     }
@@ -107,6 +107,53 @@ describe('iOS releases', () => {
     const res = await fetch(`${h.base}/both/download`, { headers: { 'user-agent': IPHONE_UA }, redirect: 'manual' });
     assert.equal(res.headers.get('location'), './?platform=ios');
     assert.ok(!(await page('/maconly/', MAC_UA)).includes('<script'));
+  });
+
+  test('an iPhone gets the beta it asked for, and earlier versions install too', async () => {
+    assert.equal((await ios('early', '1.0.0')).status, 201);
+    assert.equal((await ios('early', '1.1.0')).status, 201);
+    assert.equal((await ios('early', '1.2.0-beta.1')).status, 201);
+    const installs = (html: string, attribute: string) => [...html.matchAll(new RegExp(` ${attribute}="(itms-services[^"]+)"`, 'g'))].map((match) => /releases\/([^/]+)/.exec(manifestUrl(match[1]!))![1]);
+    const res = await fetch(`${h.base}/early/download?channel=beta`, { headers: { 'user-agent': IPHONE_UA }, redirect: 'manual' });
+    assert.equal(res.headers.get('location'), './?platform=ios&channel=beta');
+    assert.deepEqual(installs(await page('/early/?platform=ios&channel=beta', IPHONE_UA), 'href'), ['1.2.0-beta.1', '1.1.0', '1.0.0']);
+    assert.deepEqual(installs(await page('/early/', IPHONE_UA), 'href'), ['1.1.0', '1.0.0']);
+    // An iPad looks like a Mac here. The page's script turns these into the links.
+    const pad = await page('/early/?platform=ios', MAC_UA);
+    assert.deepEqual([installs(pad, 'href'), installs(pad, 'data-install')], [['1.1.0'], ['1.0.0']]);
+    assert.ok(pad.includes('href="releases/1.0.0/App-1.0.0.ipa"'));
+    // Other platforms' pages never show a beta.
+    assert.equal((await mac('both', '3.0.0-beta.1')).status, 201);
+    assert.ok(!(await page('/both/?platform=mac&channel=beta', MAC_UA)).includes('3.0.0-beta.1'));
+    assert.equal((await fetch(`${h.base}/both/?platform=ios&channel=nightly`)).status, 400);
+  });
+
+  test('a private app with only betas keeps its key and channel all the way', async () => {
+    const created = await api(h, 'POST', '/api/apps', { name: 'hush', title: 'Hush', updater: 'sparkle', sparklePublicKey: keys.publicKey, private: true });
+    assert.equal(created.status, 201);
+    assert.equal((await ios('hush', '1.0.0-beta.1')).status, 201);
+    assert.equal((await ios('hush', '1.0.0-beta.2')).status, 201);
+    const { key } = await json(await api(h, 'POST', '/api/apps/hush/links', { label: 'x' }));
+    const manifest = (version: string) => `${PUBLIC_URL}/hush/releases/${version}/manifest.plist?key=${key}`;
+    const follow = async (ua: string) => {
+      const res = await fetch(`${h.base}/hush/download?channel=beta&key=${key}`, { headers: { 'user-agent': ua }, redirect: 'manual' });
+      assert.equal(res.status, 302);
+      return page(`/hush/${res.headers.get('location')!.slice(2)}`, ua);
+    };
+    const phone = await follow(IPHONE_UA);
+    assert.equal(manifestUrl(/id="install" href="([^"]+)"/.exec(phone)![1]!), manifest('1.0.0-beta.2'));
+    const pad = await follow(MAC_UA);
+    assert.equal(manifestUrl(/id="install" hidden href="([^"]+)"/.exec(pad)![1]!), manifest('1.0.0-beta.2'));
+    assert.equal(manifestUrl(/data-install="([^"]+)"/.exec(pad)![1]!), manifest('1.0.0-beta.1'));
+    assert.equal((await fetch(manifest('1.0.0-beta.1').replace(PUBLIC_URL, h.base))).status, 200);
+    assert.ok((await page(`/hush/?key=${key}`, IPHONE_UA)).includes('No releases yet'));
+
+    // With a Mac release too, an iPad starts on the Mac page and its script moves it to this one.
+    assert.equal((await mac('hush', '0.9.0')).status, 201);
+    const start = await page(`/hush/?channel=beta&key=${key}`, MAC_UA);
+    const moved = /data-ios="([^"]+)"/.exec(start)![1]!.replaceAll('&amp;', '&');
+    assert.equal(moved, `?platform=ios&channel=beta&key=${key}`);
+    assert.ok((await page(`/hush/${moved}`, MAC_UA)).includes('Version 1.0.0-beta.2'));
   });
 
   test("the page's script is the one its security policy allows", async () => {

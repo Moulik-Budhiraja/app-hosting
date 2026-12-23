@@ -227,7 +227,8 @@ so it installs only on devices registered on the Apple team, without the App Sto
    ```
    The command leaves an unsigned archive:
    `xcodebuild archive -scheme MyAppiOS -destination 'generic/platform=iOS' -archivePath build/MyApp-iOS MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=`.
-   Apps with extensions (widgets, share sheets) aren't supported yet.
+   An app with capabilities (push, iCloud) also sets `"entitlements"` to its
+   `.entitlements` file. Apps with extensions (widgets, share sheets) aren't supported yet.
 2. **Signing.** Make an Ad Hoc profile for the bundle ID at developer.apple.com, with the
    Apple Distribution certificate and the devices that should get the app. Ask the user
    which devices to include. Put `ios-distribution.p12`, `ios-distribution-password` and
@@ -262,7 +263,8 @@ An app has two channels. Stable is what everyone gets. Beta is for installs that
 - **Who gets it.** Only the beta feeds offer a beta: `/beta-mac.yml` and `/beta.yml`
   (electron-updater), or `/appcast-beta.xml` and `/appcast-windows-beta.xml` (Sparkle,
   WinSparkle). The stable feeds, the download page and `/download` never show one. Give
-  someone a beta with `<remote>/<app>/download/mac?channel=beta` (or `windows`).
+  someone a beta with `<remote>/<app>/download/mac?channel=beta` (or `windows`). For iOS
+  it's `<remote>/<app>/?platform=ios&channel=beta`.
 - **Beta installs don't fall behind.** The beta feeds also offer stable releases, so a
   beta install moves to `1.2.3` when it ships.
 - **Electron apps.** electron-builder writes `channel: beta` into a build whose version

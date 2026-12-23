@@ -38,6 +38,7 @@ setting() {
 command=$(setting command)
 archive=$(setting archive)
 ipa_name=$(setting ipa_name)
+entitlements=$(setting entitlements)
 plist() { /usr/libexec/PlistBuddy -c "Print :$2" "$1" 2>/dev/null || true; }
 
 out_dir="dist/apps-release"
@@ -95,10 +96,13 @@ left=$(( (expires_at - $(date +%s)) / 86400 ))
 (( left > 30 )) || echo "::warning::The iOS profile expires on ${expires%T*}. Installed copies stop opening then; ship a build with a new profile first."
 note "profile: $(plist "$work/profile.plist" Name), $(plutil -extract ProvisionedDevices raw -o - "$work/profile.plist") devices, until ${expires%T*}"
 cp "$profile" "$app/embedded.mobileprovision"
-plutil -extract Entitlements xml1 -o "$work/entitlements.plist" "$work/profile.plist"
-# The profile allows any keychain group of the team (TEAMID.*). Signing with that
-# as it is would make it the app's own group, so leave it to iOS's default, the app ID.
-/usr/libexec/PlistBuddy -c 'Delete :keychain-access-groups' "$work/entitlements.plist" 2>/dev/null || true
+plutil -extract Entitlements json -o "$work/allowed.json" "$work/profile.plist"
+if [[ -n $entitlements ]]; then
+  [[ -f $entitlements ]] || die "$entitlements doesn't exist"
+  plutil -convert json -o "$work/asked.json" "$entitlements"
+fi
+node "$here/entitlements.mjs" "$work/allowed.json" "$bundle" ${entitlements:+"$work/asked.json"} > "$work/entitlements.json"
+plutil -convert xml1 -o "$work/entitlements.plist" "$work/entitlements.json"
 
 # The certificate, in a keychain of its own
 p12="$work/signing.p12"
