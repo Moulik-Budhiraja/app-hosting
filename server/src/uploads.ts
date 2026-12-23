@@ -17,7 +17,10 @@ const FILE_NAME_RE = /^[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}$/;
 const MIN_SYSTEM_RE: Record<Platform, RegExp> = {
   mac: /^\d{1,2}(\.\d{1,2}){0,2}$/,
   windows: /^\d{1,2}(\.\d{1,5}){0,2}$/,
+  ios: /^\d{1,2}(\.\d{1,2}){0,2}$/,
 };
+const MIN_SYSTEM_EXAMPLE: Record<Platform, string> = { mac: '13.0', windows: '10.0 or 10.0.17763', ios: '18.0' };
+const BUNDLE_ID_RE = /^[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+$/;
 const SHA256_RE = /^[0-9a-f]{64}$/;
 const MAX_NOTES = 100_000;
 
@@ -37,6 +40,7 @@ interface UploadState {
   build: number;
   notes: string;
   minimumSystemVersion?: string;
+  bundleIdentifier?: string;
   edSignature?: string;
   files: DeclaredFile[];
   createdAt: string;
@@ -46,15 +50,18 @@ interface UploadState {
 
 /** The roles a platform's files take, with how many of each: [min, max]. */
 const FILE_RULES: Record<Updater, Record<Platform, Partial<Record<Role, [number, number]>>>> = {
-  sparkle: { mac: { dmg: [1, 1] }, windows: { installer: [1, 1] } },
-  electron: { mac: { dmg: [1, 1], zip: [1, 1], blockmap: [0, 1] }, windows: { installer: [1, 1], blockmap: [0, 1] } },
+  sparkle: { mac: { dmg: [1, 1] }, windows: { installer: [1, 1] }, ios: { ipa: [1, 1] } },
+  electron: { mac: { dmg: [1, 1], zip: [1, 1], blockmap: [0, 1] }, windows: { installer: [1, 1], blockmap: [0, 1] }, ios: { ipa: [1, 1] } },
 };
 
+const IOS_HINT = 'Upload only the .ipa for iOS';
+
 const FILES_HINT: Record<Updater, Record<Platform, string>> = {
-  sparkle: { mac: 'Sparkle apps upload only the DMG for macOS', windows: 'Sparkle apps upload only the installer (.exe or .msi) for Windows' },
+  sparkle: { mac: 'Sparkle apps upload only the DMG for macOS', windows: 'Sparkle apps upload only the installer (.exe or .msi) for Windows', ios: IOS_HINT },
   electron: {
     mac: 'Electron apps upload the DMG and the zip, and optionally its blockmap, for macOS',
     windows: 'Electron apps upload the installer (.exe), and optionally its blockmap, for Windows',
+    ios: IOS_HINT,
   },
 };
 
@@ -81,7 +88,7 @@ function parseFiles(app: AppRecord, platform: Platform, value: unknown): Declare
     const { name, role, size } = entry;
     const sha256 = typeof entry.sha256 === 'string' ? entry.sha256.toLowerCase() : '';
     if (!isFileName(name)) throw badRequest('invalid_file_name', 'File names may only use letters, digits, ".", "_" and "-"');
-    if (role !== 'dmg' && role !== 'zip' && role !== 'blockmap' && role !== 'installer') throw badRequest('invalid_role', `Unknown role for ${name}`);
+    if (role !== 'dmg' && role !== 'zip' && role !== 'blockmap' && role !== 'installer' && role !== 'ipa') throw badRequest('invalid_role', `Unknown role for ${name}`);
     if (typeof size !== 'number' || !Number.isSafeInteger(size) || size < 1 || size > MAX_FILE_SIZE) {
       throw badRequest('invalid_size', `${name} must be between 1 byte and 4 GiB`);
     }
@@ -106,6 +113,8 @@ function parseFiles(app: AppRecord, platform: Platform, value: unknown): Declare
       throw badRequest('invalid_files', `The installer must be ${extensions.join(' or ')}`);
     }
   }
+  const ipa = files.find((file) => file.role === 'ipa');
+  if (ipa && !ipa.name.toLowerCase().endsWith('.ipa')) throw badRequest('invalid_files', 'The iOS app must be an .ipa');
   const blockmap = files.find((file) => file.role === 'blockmap');
   if (blockmap) {
     const archive = files.find((file) => file.role === (platform === 'mac' ? 'zip' : 'installer'))!;
@@ -168,9 +177,9 @@ function checkVersion(all: Release[], platform: Platform, version: string, build
 
 export async function startUpload(store: Store, app: AppRecord, body: unknown): Promise<UploadState> {
   if (!isObject(body)) throw badRequest('invalid_body', 'Send a JSON object');
-  const { version, notes, minimumSystemVersion, edSignature } = body;
+  const { version, notes, minimumSystemVersion, bundleIdentifier, edSignature } = body;
   const platform = body.platform ?? 'mac';
-  if (!isPlatform(platform)) throw badRequest('invalid_platform', 'platform must be mac or windows');
+  if (!isPlatform(platform)) throw badRequest('invalid_platform', 'platform must be mac, windows or ios');
   if (!isVersion(version)) throw badRequest('invalid_version', 'version must look like 1.2.3 or 1.2.3-beta.1');
   const build = body.build;
   if (build !== undefined && (typeof build !== 'number' || !Number.isSafeInteger(build) || build < 1)) {
@@ -180,13 +189,21 @@ export async function startUpload(store: Store, app: AppRecord, body: unknown): 
     throw badRequest('invalid_notes', 'notes must be markdown text under 100,000 characters');
   }
   if (minimumSystemVersion !== undefined && (typeof minimumSystemVersion !== 'string' || !MIN_SYSTEM_RE[platform].test(minimumSystemVersion))) {
-    throw badRequest('invalid_minimum_system_version', `minimumSystemVersion must look like ${platform === 'mac' ? '13.0' : '10.0 or 10.0.17763'}`);
+    throw badRequest('invalid_minimum_system_version', `minimumSystemVersion must look like ${MIN_SYSTEM_EXAMPLE[platform]}`);
   }
-  if (app.updater === 'sparkle') {
+  if (platform === 'ios') {
+    if (typeof bundleIdentifier !== 'string' || bundleIdentifier.length > 155 || !BUNDLE_ID_RE.test(bundleIdentifier)) {
+      throw badRequest('invalid_bundle_identifier', "iOS releases need bundleIdentifier, the app's bundle ID");
+    }
+  } else if (bundleIdentifier !== undefined) {
+    throw badRequest('invalid_bundle_identifier', 'bundleIdentifier is only for iOS');
+  }
+  // iOS checks Apple's own signature, so its files don't get a Sparkle one.
+  if (app.updater === 'sparkle' && platform !== 'ios') {
     const what = platform === 'mac' ? 'the DMG' : 'the installer';
     if (!isSparkleSignature(edSignature)) throw badRequest('invalid_signature', `Sparkle apps need edSignature: base64 Ed25519 signature of ${what}`);
   } else if (edSignature !== undefined) {
-    throw badRequest('invalid_signature', 'edSignature is only for Sparkle apps');
+    throw badRequest('invalid_signature', 'edSignature is only for Sparkle apps on macOS and Windows');
   }
   const files = parseFiles(app, platform, body.files);
   const resolvedBuild = checkVersion(await store.listReleases(app.name), platform, version, build as number | undefined, files.map((file) => file.name));
@@ -200,6 +217,7 @@ export async function startUpload(store: Store, app: AppRecord, body: unknown): 
     build: resolvedBuild,
     notes: typeof notes === 'string' ? notes : '',
     ...(typeof minimumSystemVersion === 'string' ? { minimumSystemVersion } : {}),
+    ...(typeof bundleIdentifier === 'string' ? { bundleIdentifier } : {}),
     ...(typeof edSignature === 'string' ? { edSignature } : {}),
     files,
     createdAt: new Date(now).toISOString(),
@@ -304,7 +322,7 @@ export async function commitUpload(store: Store, app: AppRecord, id: string): Pr
       files.push({ ...declared, platform, sha512: digest.sha512 });
     }
 
-    if (app.updater === 'sparkle') {
+    if (app.updater === 'sparkle' && platform !== 'ios') {
       const signed = files.find((file) => file.role === (platform === 'mac' ? 'dmg' : 'installer'))!;
       const data = await fs.readFile(path.join(filesDir, signed.name));
       if (!app.sparklePublicKey || !verifySparkleSignature(app.sparklePublicKey, data, state.edSignature ?? '')) {
@@ -331,6 +349,7 @@ export async function commitUpload(store: Store, app: AppRecord, id: string): Pr
     const info = {
       publishedAt: now,
       ...(state.minimumSystemVersion ? { minimumSystemVersion: state.minimumSystemVersion } : {}),
+      ...(state.bundleIdentifier ? { bundleIdentifier: state.bundleIdentifier } : {}),
       ...(ownNotes ? { notes: ownNotes } : {}),
     };
     const release: Release = existing

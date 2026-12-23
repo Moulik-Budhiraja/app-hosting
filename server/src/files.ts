@@ -8,6 +8,7 @@ const TYPES: Record<string, string> = {
   dmg: 'application/x-apple-diskimage',
   zip: 'application/zip',
   blockmap: 'application/octet-stream',
+  ipa: 'application/octet-stream',
 };
 
 function contentType(file: ReleaseFile): string {

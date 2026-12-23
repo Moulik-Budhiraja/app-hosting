@@ -1,5 +1,5 @@
 import { hasPlatform, platformPublishedAt, releasePlatforms, releasesOf, type ApiClient, type Release } from "../api.js";
-import { checkAppName, feedName, isPlatform, PLATFORM_NAMES, platformsOf, readAppFile, type Platform, type Updater } from "../appfile.js";
+import { checkAppName, feedName, isPlatform, PLATFORMS, PLATFORM_NAMES, platformsOf, readAppFile, type Platform, type Updater } from "../appfile.js";
 import { getRemote, loadConfig } from "../config.js";
 import { client, formatBytes, formatDate, requireAdmin, table, type Deps, type Out } from "../context.js";
 import { CliError, EXIT, usage } from "../errors.js";
@@ -197,11 +197,14 @@ export async function linkCommand(
     const label = options.label?.trim() || "link";
     const app = await api.getApp(where.app);
     const link = await api.createLink(where.app, { label, expiresAt });
-    const platforms = where.platforms ?? (["mac", "windows"] as const);
+    const platforms = where.platforms ?? PLATFORMS;
     const lines = [
       `Link "${label}" for ${where.app} on ${where.remote}, ${describeExpiry(link.expiresAt)}. Its key is shown only this once.`,
       `  ${"Page:".padEnd(14)}${link.urls.page}`,
-      ...platforms.map((platform) => `  ${`${PLATFORM_NAMES[platform]} feed:`.padEnd(14)}${link.urls.feeds[platform]}`),
+      ...platforms.flatMap((platform) => {
+        const feed = link.urls.feeds[platform];
+        return feed ? [`  ${`${PLATFORM_NAMES[platform]} feed:`.padEnd(14)}${feed}`] : [];
+      }),
     ];
     if (app.private === false) {
       lines.push("", `${where.app} is public, so it doesn't need a link. Make it private with: apps visibility private`);
@@ -313,7 +316,7 @@ export async function statusCommand(deps: Deps, out: Out, options: { dir: string
   // An expected beta can only be on the beta feed.
   const channel: Channel = options.channel ?? (expected ? channelOf(expected) : "stable");
   if (options.platform !== undefined && !isPlatform(options.platform)) {
-    throw usage(`--platform must be mac or windows, not "${options.platform}".`);
+    throw usage(`--platform must be mac, windows or ios, not "${options.platform}".`);
   }
   const platforms: Platform[] = options.platform ? [options.platform as Platform] : platformsOf(file);
   const api = await client(deps, file.remote.name, file.remote.url);
@@ -325,7 +328,7 @@ export async function statusCommand(deps: Deps, out: Out, options: { dir: string
     const latest = latestLive(releases, platform, channel);
     const feedPath = `/${file.app}/${feedName(file.updater, platform, channel)}`;
     const feedText = await api.publicText(feedPath);
-    const live = feedText === null ? null : feedVersion(file.updater, feedText);
+    const live = feedText === null ? null : platform === "ios" ? (JSON.parse(feedText) as Release).version : feedVersion(file.updater, feedText);
     const want = expected ?? latest?.version ?? null;
     const ok = want === null ? live === null : live === want;
     lines.push(

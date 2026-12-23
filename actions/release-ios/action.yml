@@ -1,0 +1,207 @@
+# Builds, signs and publishes the iOS build of an app from a release tag, for the
+# devices its ad hoc profile lists. It runs inside the caller's own job, like
+# actions/release-mac, for the same reason. A caller job:
+#
+#   ios:
+#     runs-on: [self-hosted, macos-ephemeral]
+#     environment: production
+#     timeout-minutes: 90
+#     concurrency:
+#       group: release-ios-${{ github.repository }}
+#       cancel-in-progress: false
+#     steps:
+#       - uses: Moulik-Budhiraja/app-hosting/actions/release-ios@main
+#         with:
+#           apps-token: ${{ secrets.APPS_TOKEN }}
+#           ios-certificate-base64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+#           ios-certificate-password: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+#           ios-profile-base64: ${{ secrets.IOS_PROFILE_BASE64 }}
+#
+# release-ios.yml wraps this action for apps under Moulik-Budhiraja. See DESIGN.md.
+name: Release iOS app
+description: Build, sign and publish an app's iOS release from a release tag.
+
+inputs:
+  directory:
+    description: Folder holding apps.json, relative to the repo root.
+    default: .
+  apps-token:
+    description: secrets.APPS_TOKEN.
+    default: ''
+  ios-certificate-base64:
+    description: secrets.IOS_CERTIFICATE_BASE64, the Apple Distribution .p12.
+    default: ''
+  ios-certificate-password:
+    description: secrets.IOS_CERTIFICATE_PASSWORD.
+    default: ''
+  ios-profile-base64:
+    description: secrets.IOS_PROFILE_BASE64, the app's ad hoc .mobileprovision.
+    default: ''
+  build-env:
+    description: >-
+      Environment variables for the build command only, as in actions/release-mac.
+    default: ''
+  notes-file:
+    description: Release notes file, as in actions/release-mac.
+    default: ''
+  checkout:
+    description: >-
+      Check out the calling repo first. release-ios.yml checks it out itself
+      and passes false.
+    default: 'true'
+
+runs:
+  using: composite
+  steps:
+    - name: Check out the app
+      if: inputs.checkout == 'true'
+      uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+
+    - name: Copy the release tooling
+      shell: bash
+      run: |
+        # The scripts and CLI come with the action, at the ref it was called at.
+        dest="$RUNNER_TEMP/apps-tooling"
+        rm -rf "$dest"
+        mkdir -p "$dest"
+        cp -R "$GITHUB_ACTION_PATH/../../scripts" "$GITHUB_ACTION_PATH/../../cli" "$dest/"
+        echo "APPS_TOOLING=$dest" >> "$GITHUB_ENV"
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 24
+
+    - name: Read apps.json
+      id: config
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      run: |
+        "$APPS_TOOLING/scripts/common/read-config.sh" apps.json ios | tee -a "$GITHUB_OUTPUT"
+
+    - name: Check the secrets
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        APPS_TOKEN: ${{ inputs.apps-token }}
+      run: |
+        if [[ -z $APPS_TOKEN ]]; then
+          echo "::error::APPS_TOKEN didn't reach the release job. Give the job environment: production and pass apps-token from secrets.APPS_TOKEN; apps init sets the secrets."
+          exit 1
+        fi
+
+    - name: Mask the build env
+      if: inputs.build-env != ''
+      shell: bash
+      env:
+        APPS_BUILD_ENV: ${{ inputs.build-env }}
+      run: |
+        node "$APPS_TOOLING/scripts/common/build-env.mjs" mask
+
+    - name: Check the tag
+      id: tag
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        REF_TYPE: ${{ github.ref_type }}
+        TAG: ${{ github.ref_name }}
+        PREFIX: ${{ steps.config.outputs.tag_prefix }}
+        PREFIXES: ${{ steps.config.outputs.tag_prefixes }}
+        RELEASE_BRANCHES: ${{ steps.config.outputs.release_branches }}
+      run: |
+        [[ $REF_TYPE == tag ]] || { echo "Releases run from tags like ${PREFIX}1.2.3 pushed on main" >&2; exit 1; }
+        # The prefixes have no spaces (read-config checks), so split them into arguments.
+        # shellcheck disable=SC2086
+        "$APPS_TOOLING/scripts/common/check-tag.sh" "$TAG" ${PREFIXES:-$PREFIX} | tee -a "$GITHUB_OUTPUT"
+
+    - name: Skip if already published
+      id: existing
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        REMOTE_URL: ${{ steps.config.outputs.remote_url }}
+        APP: ${{ steps.config.outputs.app }}
+        VERSION: ${{ steps.tag.outputs.version }}
+        # A private app's routes need a token.
+        APPS_TOKEN: ${{ inputs.apps-token }}
+      run: |
+        # An earlier attempt may have published this version for iOS already;
+        # the server would refuse it again.
+        published=$("$APPS_TOOLING/scripts/common/published.sh" "$REMOTE_URL" "$APP" "$VERSION" ios)
+        echo "published=$published" >> "$GITHUB_OUTPUT"
+        if [[ $published == true ]]; then
+          echo "::notice::$APP $VERSION is already published for iOS on $REMOTE_URL; nothing to do."
+        fi
+
+    - name: Build the apps CLI
+      if: steps.existing.outputs.published != 'true'
+      shell: bash
+      run: |
+        cd "$APPS_TOOLING/cli"
+        npm ci --no-audit --no-fund
+        npm run build
+
+    - name: Build and sign
+      id: build
+      if: steps.existing.outputs.published != 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        VERSION: ${{ steps.tag.outputs.version }}
+        BUILD: ${{ steps.tag.outputs.build }}
+        IOS_CERTIFICATE_BASE64: ${{ inputs.ios-certificate-base64 }}
+        IOS_CERTIFICATE_PASSWORD: ${{ inputs.ios-certificate-password }}
+        IOS_PROFILE_BASE64: ${{ inputs.ios-profile-base64 }}
+        APPS_BUILD_ENV: ${{ inputs.build-env }}
+      run: |
+        if [[ -n $APPS_BUILD_ENV ]]; then
+          node "$APPS_TOOLING/scripts/common/with-build-secrets.mjs" "$APPS_TOOLING/scripts/ios/build-release.sh" apps.json | tee -a "$GITHUB_OUTPUT"
+        else
+          "$APPS_TOOLING/scripts/ios/build-release.sh" apps.json | tee -a "$GITHUB_OUTPUT"
+        fi
+
+    - name: Release notes
+      id: notes
+      if: steps.existing.outputs.published != 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        TAG: ${{ github.ref_name }}
+        NOTES_FILE: ${{ inputs.notes-file }}
+      run: |
+        # notes-file when it has text, else the annotated tag's message.
+        bash "$APPS_TOOLING/scripts/common/release-notes.sh" "$TAG" "$NOTES_FILE" >> "$GITHUB_OUTPUT"
+
+    - name: Publish
+      if: steps.existing.outputs.published != 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        APPS_TOKEN: ${{ inputs.apps-token }}
+        VERSION: ${{ steps.tag.outputs.version }}
+        BUILD: ${{ steps.tag.outputs.build }}
+        IPA: ${{ steps.build.outputs.ipa }}
+        BUNDLE_ID: ${{ steps.build.outputs.bundle_id }}
+        MINIMUM_SYSTEM_VERSION: ${{ steps.build.outputs.minimum_system_version }}
+        ICON: ${{ steps.build.outputs.icon }}
+        NOTES_FILE: ${{ steps.notes.outputs.file }}
+      run: |
+        args=(publish --platform ios --version "$VERSION" --build "$BUILD" --ipa "$IPA" --bundle-id "$BUNDLE_ID")
+        [[ -n $MINIMUM_SYSTEM_VERSION ]] && args+=(--minimum-system-version "$MINIMUM_SYSTEM_VERSION")
+        [[ -n $ICON ]] && args+=(--icon "$ICON")
+        [[ -n $NOTES_FILE ]] && args+=(--notes-file "$NOTES_FILE")
+        node "$APPS_TOOLING/cli/dist/index.js" "${args[@]}"
+
+    - name: Check the live release
+      if: steps.existing.outputs.published != 'true'
+      shell: bash
+      working-directory: ${{ inputs.directory }}
+      env:
+        REMOTE_URL: ${{ steps.config.outputs.remote_url }}
+        APP: ${{ steps.config.outputs.app }}
+        UPDATER: ${{ steps.config.outputs.updater }}
+        VERSION: ${{ steps.tag.outputs.version }}
+        APPS_TOKEN: ${{ inputs.apps-token }}
+      run: |
+        bash "$APPS_TOOLING/scripts/common/check-feed.sh" "$REMOTE_URL" "$APP" "$UPDATER" ios "$VERSION"

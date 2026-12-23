@@ -2,7 +2,8 @@
 
 One standard way to build, sign and ship auto-updating desktop apps for macOS and
 Windows: native apps (Sparkle on macOS, WinSparkle on Windows) or Electron
-(electron-updater on both).
+(electron-updater on both). An app can also have an iPhone and iPad version, which its
+registered devices install from the download page.
 
 - `server/` is the update host. One copy runs per remote and serves the update feeds,
   downloads and a download page for each app.
@@ -12,17 +13,19 @@ Windows: native apps (Sparkle on macOS, WinSparkle on Windows) or Electron
   workflows, one per platform. The Mac one builds, signs, notarizes and publishes on the
   self-hosted `macos-ephemeral` runner. The Windows one builds, signs with Azure
   Artifact Signing and publishes on a Windows runner.
-- `actions/release-mac` and `actions/release-windows` hold the steps those workflows run.
+  `release-ios.yml` signs an iOS build with an ad hoc profile and publishes the `.ipa`,
+  on the same runner as the Mac one.
+- `actions/release-mac`, `release-windows` and `release-ios` hold the steps those workflows run.
   Repos owned by another account, such as Proletic, call these actions from their own
   jobs, because `secrets: inherit` doesn't pass secrets to another owner's workflow.
-  Those jobs pass each secret as its own input (`apps-token`, `azure-*`, `apple-*`), and
+  Those jobs pass each secret as its own input (`apps-token`, `azure-*`, `apple-*`, `ios-*`), and
   build-time secrets as `build-env` lines; never the whole `toJSON(secrets)`.
 - `scripts/common/` reads `apps.json`, checks tags and hands build secrets to the build
-  for both workflows. `tagPrefix` in `apps.json` can be one prefix or a list, such as
+  for every workflow. `tagPrefix` in `apps.json` can be one prefix or a list, such as
   `["v", "win-v"]`; a tag matching any of them releases.
   `scripts/mac/` holds the signing, notarizing, DMG and verification scripts, and
-  `scripts/windows/` the build and signing scripts for Windows.
-- `skills/mac-app-release/` is the agent skill for setting apps up this way, on either
+  `scripts/windows/` and `scripts/ios/` the build and signing scripts for Windows and iOS.
+- `skills/mac-app-release/` is the agent skill for setting apps up this way, on every
   platform.
 
 [DESIGN.md](DESIGN.md) is the contract that all of these follow.
@@ -34,10 +37,11 @@ Windows: native apps (Sparkle on macOS, WinSparkle on Windows) or Electron
 | `moulik` | https://apps.moulik.dev |
 | `proletic` | https://apps.proletic.co |
 
-Each app lives on one remote, at `<remote>/<app>/`, and ships for macOS, Windows or
-both. Its feeds are `appcast.xml` and `appcast-windows.xml` (native apps) or
+Each app lives on one remote, at `<remote>/<app>/`, and ships for one or more of
+macOS, Windows and iOS. Its feeds are `appcast.xml` and `appcast-windows.xml` (native apps) or
 `latest-mac.yml` and `latest.yml` (Electron). `/download` gives the latest DMG or
-installer for the visitor's platform, and `/` is the download page.
+installer for the visitor's platform, and `/` is the download page. On an iPhone or iPad
+the page has an Install button.
 
 An app can be private (`apps create --private` or `apps visibility private`). It's
 left off the app list, and its routes answer 404 without a link key. `apps link create`
@@ -74,6 +78,6 @@ Mac when the runner is down.
 ## Lint
 
 ```sh
-shellcheck -x scripts/common/*.sh scripts/mac/*.sh
+shellcheck -x scripts/common/*.sh scripts/mac/*.sh scripts/ios/*.sh
 actionlint
 ```

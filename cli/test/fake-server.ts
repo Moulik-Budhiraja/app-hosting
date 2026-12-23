@@ -6,11 +6,11 @@ import { channelOf, compareVersions } from "../src/version.js";
 
 const SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 
-type Platform = "mac" | "windows";
+type Platform = "mac" | "windows" | "ios";
 interface StoredFile { name: string; platform: Platform; role: string; size: number; sha256: string; sha512?: string; edSignature?: string; data?: Buffer }
 interface StoredRelease {
   version: string; build: number; notes?: string; publishedAt: string;
-  platforms: Partial<Record<Platform, { publishedAt: string; minimumSystemVersion?: string }>>;
+  platforms: Partial<Record<Platform, { publishedAt: string; minimumSystemVersion?: string; bundleIdentifier?: string }>>;
   withdrawn: boolean; files: StoredFile[];
 }
 interface StoredApp { name: string; title: string; updater: "sparkle" | "electron"; sparklePublicKey?: string; icon?: { sha256: string; size: number; updatedAt: string }; iconData?: Buffer; private?: boolean; createdAt: string; releases: StoredRelease[] }
@@ -120,6 +120,10 @@ export async function startFakeServer(): Promise<FakeServer> {
         // On another host, the way a server behind a proxy names its public address.
         const next = rest.length > limit ? `https://public.example.test/${app.name}/releases.json?limit=${limit}&before=${page.at(-1)!.version}${channel === "beta" ? "&channel=beta" : ""}` : null;
         return send(res, 200, { releases: page, next });
+      }
+      if (parts[1] === "latest.json" && url.searchParams.get("platform") === "ios") {
+        const latest = live("ios", url.searchParams.get("channel"))[0];
+        return latest ? send(res, 200, publicRelease(latest)) : fail(res, 404, "not_found", "No releases");
       }
       const feedChannel = (parts[1] ?? "").includes("beta") ? "beta" : null;
       const appcasts: Record<string, Platform> = { "appcast.xml": "mac", "appcast-windows.xml": "windows", "appcast-beta.xml": "mac", "appcast-windows-beta.xml": "windows" };
@@ -278,9 +282,10 @@ export async function startFakeServer(): Promise<FakeServer> {
       if (parts[5] === "commit" && parts.length === 6 && req.method === "POST") {
         if (upload.committed) return fail(res, 409, "already_published", "Already published");
         for (const spec of declared) if (!upload.files.has(spec.name)) return fail(res, 422, "missing_file", `${spec.name} wasn't uploaded`);
-        const start = upload.start as { version: string; platform: Platform; build: number; notes?: string; edSignature?: string; minimumSystemVersion?: string };
-        const signed = declared.find((item) => item.role === (start.platform === "mac" ? "dmg" : "installer"))!;
-        if (app.updater === "sparkle") {
+        const start = upload.start as { version: string; platform: Platform; build: number; notes?: string; edSignature?: string; minimumSystemVersion?: string; bundleIdentifier?: string };
+        const signed = declared.find((item) => item.role === { mac: "dmg", windows: "installer", ios: "ipa" }[start.platform])!;
+        if (start.platform === "ios" && (start.edSignature || !start.bundleIdentifier)) return fail(res, 400, "bad_request", "iOS takes bundleIdentifier and no edSignature");
+        if (app.updater === "sparkle" && start.platform !== "ios") {
           const key = createPublicKey({ key: Buffer.concat([SPKI_PREFIX, Buffer.from(app.sparklePublicKey!, "base64")]), format: "der", type: "spki" });
           if (!start.edSignature || !verify(null, upload.files.get(signed.name)!, key, Buffer.from(start.edSignature, "base64"))) {
             return fail(res, 422, "bad_signature", "edSignature doesn't verify");
@@ -296,7 +301,7 @@ export async function startFakeServer(): Promise<FakeServer> {
           ...(spec.name === signed.name && start.edSignature ? { edSignature: start.edSignature } : {}),
           data: upload.files.get(spec.name)!,
         }));
-        const platformInfo = { publishedAt: now, ...(start.minimumSystemVersion ? { minimumSystemVersion: start.minimumSystemVersion } : {}) };
+        const platformInfo = { publishedAt: now, ...(start.minimumSystemVersion ? { minimumSystemVersion: start.minimumSystemVersion } : {}), ...(start.bundleIdentifier ? { bundleIdentifier: start.bundleIdentifier } : {}) };
         let release = app.releases.find((item) => item.version === start.version);
         if (release) {
           release.files.push(...files);

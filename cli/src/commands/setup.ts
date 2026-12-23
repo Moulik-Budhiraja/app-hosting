@@ -43,10 +43,15 @@ export function workflowForm(repo: string): WorkflowForm {
   return repo.split("/")[0]!.toLowerCase() === TOOLING_OWNER.toLowerCase() ? "reusable" : "action";
 }
 
-const RUNNERS: Record<Platform, string> = { mac: "[self-hosted, macos-ephemeral]", windows: "[self-hosted, windows]" };
+const RUNNERS: Record<Platform, string> = { mac: "[self-hosted, macos-ephemeral]", windows: "[self-hosted, windows]", ios: "[self-hosted, macos-ephemeral]" };
 
 /** The secrets each release action takes as its own inputs: [input, secret name]. */
 export function actionSecretInputs(platform: Platform, updater: Updater): [string, string][] {
+  // iOS has no Sparkle key: Apple's own signature covers its files.
+  if (platform === "ios") {
+    return [["apps-token", "APPS_TOKEN"], ["ios-certificate-base64", "IOS_CERTIFICATE_BASE64"], ["ios-certificate-password", "IOS_CERTIFICATE_PASSWORD"],
+      ["ios-profile-base64", "IOS_PROFILE_BASE64"]];
+  }
   const signing: [string, string][] = platform === "mac"
     ? [["apple-certificate-base64", "APPLE_CERTIFICATE_BASE64"], ["apple-certificate-password", "APPLE_CERTIFICATE_PASSWORD"],
       ["apple-api-key-base64", "APPLE_API_KEY_BASE64"], ["apple-key-id", "APPLE_KEY_ID"], ["apple-issuer-id", "APPLE_ISSUER_ID"]]
@@ -141,6 +146,14 @@ export function integrationLines(file: Pick<AppFile, "app" | "remote" | "updater
       "",
     );
   }
+  if (platforms.includes("ios")) {
+    lines.push(
+      "On iOS, people install from the download page on their iPhone or iPad. The app can offer updates itself by reading",
+      `  ${isPrivate ? privateFeeds ? `${base}/latest.json?platform=ios&key=${privateFeeds.key}` : `${base}/latest.json?platform=ios&key=<key from the updates link>` : feedUrl(file, "ios")}`,
+      "and opening its installUrl when its version is newer.",
+      "",
+    );
+  }
   if (file.updater === "sparkle") {
     if (platforms.includes("mac")) {
       lines.push(
@@ -159,7 +172,7 @@ export function integrationLines(file: Pick<AppFile, "app" | "remote" | "updater
         "and must report its version as X.Y.Z (its FileVersion, or win_sparkle_set_app_details).",
       );
     }
-  } else {
+  } else if (platforms.some((platform) => platform !== "ios")) {
     lines.push(
       "Point electron-builder at the remote:",
       `  publish: { provider: generic, url: ${isPrivate ? privateFeeds ? `${base}/?key=${privateFeeds.key}` : `${base}/?key=<key from apps link create --label updates --expires never>` : `${base}/`} }`,
@@ -190,9 +203,9 @@ export function integrationLines(file: Pick<AppFile, "app" | "remote" | "updater
 export function parsePlatforms(value: string | undefined): Platform[] {
   if (value === undefined) return ["mac"];
   const names = value.split(",").map((item) => item.trim()).filter(Boolean);
-  if (!names.length) throw usage("--platforms needs at least one of mac and windows.");
+  if (!names.length) throw usage("--platforms needs at least one of mac, windows and ios.");
   for (const name of names) {
-    if (!isPlatform(name)) throw usage(`"${name}" isn't a platform. Use --platforms mac, windows or mac,windows.`);
+    if (!isPlatform(name)) throw usage(`"${name}" isn't a platform. Use --platforms with mac, windows, ios, or several like mac,ios.`);
   }
   return PLATFORMS.filter((platform) => names.includes(platform));
 }
@@ -362,6 +375,27 @@ async function findSigningFiles(dir: string, keyId?: string): Promise<SigningFil
   return { dir, certificate, password, apiKey, keyId: keys[0]!.slice("AuthKey_".length, -".p8".length) };
 }
 
+/**
+ * What signs an iOS app: a distribution certificate, and the app's own ad hoc
+ * profile, which lists the devices that can install it.
+ */
+async function readIosSigning(dir: string, app: string): Promise<{ profile: string; secrets: Record<string, string> }> {
+  const files = { certificate: join(dir, "ios-distribution.p12"), password: join(dir, "ios-distribution-password"), profile: join(dir, `${app}.mobileprovision`) };
+  const missing = [];
+  for (const path of Object.values(files)) if (!(await exists(path))) missing.push(path.slice(dir.length + 1));
+  if (missing.length) {
+    throw new CliError(`Missing iOS signing files in ${dir}: ${missing.join(", ")}. Pass --signing-dir.`, EXIT.usage, "MISSING_SIGNING_FILES");
+  }
+  return {
+    profile: files.profile,
+    secrets: {
+      IOS_CERTIFICATE_BASE64: (await readFile(files.certificate)).toString("base64"),
+      IOS_CERTIFICATE_PASSWORD: (await readFile(files.password, "utf8")).replace(/[\r\n]+/g, ""),
+      IOS_PROFILE_BASE64: (await readFile(files.profile)).toString("base64"),
+    },
+  };
+}
+
 /** Artifact Signing settings for Windows builds, from <signing-dir>/azure-signing.json. */
 export const AZURE_SIGNING_FILE = "azure-signing.json";
 const AZURE_FIELDS = {
@@ -434,6 +468,7 @@ export async function initCommand(deps: Deps, out: Out, options: InitOptions): P
   const signingDir = expandHome(options.signingDir ?? "~/.config/predictor-release", deps);
   const signing = platforms.includes("mac") ? await findSigningFiles(signingDir, options.keyId) : null;
   const azure = platforms.includes("windows") ? await readAzureSigning(signingDir) : null;
+  const ios = platforms.includes("ios") ? await readIosSigning(signingDir, file.app) : null;
 
   // Release jobs run on self-hosted runners, so a public repo must not let fork
   // pull requests run workflows without approval. Both runner pools also serve
@@ -475,6 +510,7 @@ export async function initCommand(deps: Deps, out: Out, options: InitOptions): P
   const secretNames = [
     ...(signing ? ["APPLE_CERTIFICATE_BASE64", "APPLE_CERTIFICATE_PASSWORD", "APPLE_API_KEY_BASE64", "APPLE_KEY_ID", "APPLE_ISSUER_ID"] : []),
     ...(azure ? Object.keys(azure.secrets) : []),
+    ...(ios ? Object.keys(ios.secrets) : []),
     "APPS_TOKEN",
     ...(file.updater === "sparkle" ? ["SPARKLE_PRIVATE_KEY"] : []),
   ];
@@ -490,6 +526,7 @@ export async function initCommand(deps: Deps, out: Out, options: InitOptions): P
     signingDir,
     appleKeyId: signing?.keyId ?? null,
     azureSigning: azure?.path ?? null,
+    iosProfile: ios?.profile ?? null,
     publishTokenLabel: label,
     workflow: { path: workflowPath, write: writeWorkflow, form },
     feed: feedUrl(file, platforms[0]),
@@ -506,6 +543,7 @@ export async function initCommand(deps: Deps, out: Out, options: InitOptions): P
         `  • set environment secrets: ${secretNames.join(", ")}`,
         ...(signing ? [`    (Apple files from ${signing.dir}, key ${signing.keyId}${issuer ? "" : "; would ask for the issuer ID"})`] : []),
         ...(azure ? [`    (Artifact Signing settings from ${azure.path})`] : []),
+        ...(ios ? [`    (iOS profile from ${ios.profile})`] : []),
         writeWorkflow
           ? `  • write ${WORKFLOW_PATH}, ${form === "reusable" ? "calling the reusable workflows" : `running the release actions in its own jobs (${repo.split("/")[0]} isn't ${TOOLING_OWNER})`}`
           : `  • keep the existing ${WORKFLOW_PATH}`,
@@ -573,6 +611,7 @@ export async function initCommand(deps: Deps, out: Out, options: InitOptions): P
       }
       : {}),
     ...(azure ? azure.secrets : {}),
+    ...(ios ? ios.secrets : {}),
     APPS_TOKEN: created.token,
     ...(privateKey ? { SPARKLE_PRIVATE_KEY: privateKey } : {}),
   };
@@ -612,7 +651,7 @@ export async function initCommand(deps: Deps, out: Out, options: InitOptions): P
 
 function publicRepoLines(repo: string, platforms: Platform[]): string[] {
   const lines = [`${repo} is public. The release runners only take jobs from private repos and allowlisted public ones.`];
-  if (platforms.includes("mac")) {
+  if (platforms.includes("mac") || platforms.includes("ios")) {
     lines.push(
       `  macOS: add ${repo} to the publicRepositories list of the "personal" source in ralph's`,
       `  controller config (see Proletic/macos-runner).`,

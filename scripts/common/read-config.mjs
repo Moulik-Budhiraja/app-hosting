@@ -1,7 +1,7 @@
 // Reads and checks an app repo's apps.json (see DESIGN.md) and prints one
 // platform's settings as key=value lines, the format $GITHUB_OUTPUT takes:
 //
-//   node scripts/common/read-config.mjs [path/to/apps.json] [mac|windows]
+//   node scripts/common/read-config.mjs [path/to/apps.json] [mac|windows|ios]
 //
 // read-config.sh wraps it for the shell scripts; build-release.ps1 calls it
 // directly. The keys are listed in read-config.sh.
@@ -10,8 +10,9 @@ import fs from 'node:fs';
 const path = process.argv[2] || 'apps.json';
 const platform = process.argv[3] || 'mac';
 const fail = (message) => { console.error(`error: ${path}: ${message}`); process.exit(1); };
-if (!['mac', 'windows'].includes(platform)) {
-  console.error(`error: platform must be mac or windows, not ${platform}`);
+const PLATFORMS = ['mac', 'windows', 'ios'];
+if (!PLATFORMS.includes(platform)) {
+  console.error(`error: platform must be mac, windows or ios, not ${platform}`);
   process.exit(1);
 }
 let c;
@@ -28,15 +29,17 @@ if (!['sparkle', 'electron'].includes(c.updater)) fail('updater must be "sparkle
 
 if (c.build !== undefined && c.builds !== undefined) fail('use builds, not both build and builds');
 const builds = c.builds !== undefined ? c.builds : { mac: c.build };
-if (!isObject(builds)) fail('builds must be an object with mac and/or windows');
-for (const key of Object.keys(builds)) if (!['mac', 'windows'].includes(key)) fail(`builds.${key}: platforms are mac and windows`);
-if (builds.mac === undefined && builds.windows === undefined) fail('builds needs mac or windows');
+if (!isObject(builds)) fail('builds must be an object with mac, windows or ios');
+for (const key of Object.keys(builds)) if (!PLATFORMS.includes(key)) fail(`builds.${key}: platforms are mac, windows and ios`);
+if (PLATFORMS.every((name) => builds[name] === undefined)) fail('builds needs mac, windows or ios');
 const b = builds[platform];
 const where = c.builds !== undefined ? `builds.${platform}` : 'build';
 if (b === undefined) fail(`no ${platform} build (builds.${platform} is missing)`);
 if (!isObject(b)) fail(`${where} must be an object`);
 if (!['native', 'electron'].includes(b.kind)) fail(`${where}.kind must be "native" or "electron"`);
-if ((b.kind === 'native') !== (c.updater === 'sparkle')) fail('native builds update with sparkle and electron builds with electron');
+if (platform === 'ios' ? b.kind !== 'native' : (b.kind === 'native') !== (c.updater === 'sparkle')) {
+  fail(platform === 'ios' ? `${where}.kind must be "native"` : 'native builds update with sparkle and electron builds with electron');
+}
 if (!str(b.command)) fail(`${where}.command is missing`);
 
 out.app = c.app;
@@ -61,7 +64,16 @@ out.release_branches = branches.join(' ');
 out.kind = b.kind;
 out.command = b.command;
 
-if (platform === 'mac' && b.kind === 'native') {
+if (platform === 'ios') {
+  if (!str(b.archive) || !b.archive.replace(/\/+$/, '').endsWith('.xcarchive')) fail(`${where}.archive must be the path of the built .xcarchive`);
+  out.archive = b.archive.replace(/\/+$/, '');
+  out.ipa_name = b.ipaName ?? out.archive.split('/').pop().replace(/\.xcarchive$/, '').replace(/\s+/g, '');
+  if (!/^[A-Za-z0-9._-]+$/.test(out.ipa_name) || out.ipa_name.startsWith('.')) fail(`${where}.ipaName may only use letters, digits, . _ and -`);
+  if (b.entitlements != null && !str(b.entitlements)) fail(`${where}.entitlements must be a path or null`);
+  out.entitlements = b.entitlements ?? '';
+  if (b.icon != null && !(str(b.icon) && b.icon.toLowerCase().endsWith('.png'))) fail(`${where}.icon must be the path of a PNG`);
+  out.icon = b.icon ?? '';
+} else if (platform === 'mac' && b.kind === 'native') {
   if (!str(b.app) || !b.app.replace(/\/+$/, '').endsWith('.app')) fail(`${where}.app must be the path of the built .app`);
   out.app_path = b.app.replace(/\/+$/, '');
   if (b.entitlements != null && !str(b.entitlements)) fail(`${where}.entitlements must be a path or null`);
@@ -88,8 +100,8 @@ if (platform === 'mac' && b.kind === 'native') {
   out.minimum_system_version = min ?? '';
   out.icon = b.icon ?? '';
 }
-// Paths stay inside the repo; the mac build step deletes the .app before building.
-for (const k of ['app_path', 'entitlements', 'dmg', 'zip', 'blockmap', 'installer', 'icon']) {
+// Paths stay inside the repo; the mac and ios build steps delete what they build first.
+for (const k of ['app_path', 'archive', 'entitlements', 'dmg', 'zip', 'blockmap', 'installer', 'icon']) {
   const v = out[k];
   if (v && (/^[/\\~]/.test(v) || /^[A-Za-z]:/.test(v) || v.split(/[/\\]/).includes('..'))) fail(`${k} must be a path inside the repo`);
 }

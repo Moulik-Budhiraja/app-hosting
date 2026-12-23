@@ -2,11 +2,12 @@
 # Waits for a platform's live feed to offer a version that was just published,
 # and fails if it doesn't within half a minute.
 #
-#   scripts/common/check-feed.sh <remote url> <app> <sparkle|electron> <mac|windows> <version>
+#   scripts/common/check-feed.sh <remote url> <app> <sparkle|electron> <mac|windows|ios> <version>
 #
 # A beta (X.Y.Z-beta.N) is checked on its platform's beta feed, and any other
-# version on the stable one. DESIGN.md lists the feeds. Sends APPS_TOKEN when
-# it's set, which a private app's feed needs.
+# version on the stable one. iOS has no feed, so its latest.json is checked.
+# DESIGN.md lists the feeds. Sends APPS_TOKEN when it's set, which a private
+# app's feed needs.
 set -euo pipefail
 # shellcheck source=scripts/common/lib.sh
 source "$(dirname "${BASH_SOURCE[0]}")/lib.sh"
@@ -27,9 +28,12 @@ case "$updater/$platform" in
   sparkle/windows) name=${feeds[1]} ;;
   electron/mac) name=${feeds[2]} ;;
   electron/windows) name=${feeds[3]} ;;
+  */ios) name="latest.json?platform=ios$([[ $version == *-beta.* ]] && echo '&channel=beta' || true)" ;;
   *) die "no feed for $updater on $platform" ;;
 esac
-if [[ $updater == sparkle ]]; then
+if [[ $platform == ios ]]; then
+  pattern="\"version\":\"$version\""
+elif [[ $updater == sparkle ]]; then
   pattern="<sparkle:shortVersionString>$version</sparkle:shortVersionString>"
 else
   pattern="version: \"$version\""

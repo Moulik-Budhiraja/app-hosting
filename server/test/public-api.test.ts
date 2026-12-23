@@ -78,7 +78,7 @@ describe('public read-only API', () => {
 
   test('latest.json gives the newest live release per platform', async () => {
     const both = await json(await fetch(`${h.base}/pub/latest.json`));
-    assert.deepEqual(Object.keys(both), ['mac', 'windows']);
+    assert.deepEqual(Object.keys(both), ['mac', 'windows', 'ios']);
     assert.equal(both.mac.version, '1.11.0');
     assert.equal(both.windows.version, '1.11.0');
     assert.equal(both.mac.notes, 'Notes for 1.11.0');
@@ -94,7 +94,7 @@ describe('public read-only API', () => {
       await api(h, 'POST', '/api/apps/pub/releases/1.11.0/restore');
     }
 
-    assert.deepEqual(await json(await fetch(`${h.base}/empty/latest.json`)), { mac: null, windows: null });
+    assert.deepEqual(await json(await fetch(`${h.base}/empty/latest.json`)), { mac: null, windows: null, ios: null });
     assert.equal((await fetch(`${h.base}/empty/latest.json?platform=windows`)).status, 404);
     const bad = await fetch(`${h.base}/pub/latest.json?platform=linux`);
     assert.equal(bad.status, 400);

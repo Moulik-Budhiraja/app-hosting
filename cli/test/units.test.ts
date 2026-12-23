@@ -118,7 +118,7 @@ test("apps.json builds: validation errors", () => {
     validateAppFile({ ...base, ...extra, builds: { windows } });
   assert.throws(() => validateAppFile({ ...nativeFile, builds: { mac: nativeFile.build } }), /use "builds" only/);
   assert.throws(() => validateAppFile(base), /builds is required/);
-  assert.throws(() => validateAppFile({ ...base, builds: {} }), /needs a "mac" or "windows" build/);
+  assert.throws(() => validateAppFile({ ...base, builds: {} }), /needs a "mac", "windows" or "ios" build/);
   assert.throws(() => validateAppFile({ ...base, builds: { linux: windowsNative } }), /builds\.linux isn't a platform/);
   assert.throws(() => withWindows({ ...windowsNative, installer: "build/Setup.zip" }), /builds\.windows\.installer must end in \.exe or \.msi/);
   assert.throws(() => withWindows({ ...windowsNative, kind: "electron", installer: "dist/Setup.msi" }, { updater: "electron" }), /\.exe \(an NSIS installer\)/);
@@ -136,6 +136,33 @@ test("apps.json builds: validation errors", () => {
   assert.throws(() => withWindows({ ...windowsNative, command: "" }), /builds\.windows\.command/);
 });
 
+test("apps.json builds.ios goes with either updater", () => {
+  const ios = { kind: "native", command: "./scripts/build-ios.sh", archive: "build/Screen Draw-iOS.xcarchive" };
+  const withIos = (build: Record<string, unknown>, extra: Record<string, unknown> = {}) => validateAppFile({ ...base, ...extra, builds: { ios: build } });
+  const file = validateAppFile({ ...base, builds: { mac: nativeFile.build, ios } });
+  assert.deepEqual(platformsOf(file), ["mac", "ios"]);
+  assert.deepEqual(file.builds.ios, { ...ios, ipaName: "ScreenDraw-iOS" });
+  assert.deepEqual(withIos({ ...ios, ipaName: "Draw", entitlements: "Draw.entitlements", icon: "icon.png" }, { updater: "electron" }).builds.ios, { ...ios, ipaName: "Draw", entitlements: "Draw.entitlements", icon: "icon.png" });
+  assert.throws(() => withIos({ ...ios, kind: "electron" }), /builds\.ios\.kind must be "native"/);
+  assert.throws(() => withIos({ ...ios, archive: "build/Draw.app" }), /must be the path of an \.xcarchive/);
+  assert.throws(() => withIos({ ...ios, archive: "../Draw.xcarchive" }), /inside the repo/);
+  assert.throws(() => withIos({ ...ios, ipaName: "a/b" }), /ipaName may only contain/);
+  const written = defaultBuildSection("screen-draw", "Screen Draw", "native", "ios");
+  assert.deepEqual(withIos(written as unknown as Record<string, unknown>).builds.ios, written);
+});
+
+test("iOS in feeds, platforms and the release workflow template", () => {
+  assert.equal(feedName("sparkle", "ios"), "latest.json?platform=ios");
+  assert.equal(feedName("electron", "ios", "beta"), "latest.json?platform=ios&channel=beta");
+  assert.deepEqual(parsePlatforms("ios,mac"), ["mac", "ios"]);
+  assert.equal(publishPlatform({ ipa: "Draw.ipa" }), "ios");
+  assert.match(workflowTemplate("v", ["mac", "ios"]), /  ios:\n    uses: Moulik-Budhiraja\/app-hosting\/\.github\/workflows\/release-ios\.yml@main\n    secrets: inherit\n/);
+  const action = workflowTemplate("v", ["ios"], "action", "sparkle");
+  assert.match(action, /  ios:\n    runs-on: \[self-hosted, macos-ephemeral\]\n    environment: production\n/);
+  assert.match(action, /ios-profile-base64: \$\{\{ secrets\.IOS_PROFILE_BASE64 \}\}\n/);
+  assert.doesNotMatch(action, /sparkle-private-key|apple-/);
+});
+
 test("feeds, platforms and the release workflow template", () => {
   assert.equal(feedName("sparkle", "mac"), "appcast.xml");
   assert.equal(feedName("sparkle", "windows"), "appcast-windows.xml");
@@ -148,7 +175,7 @@ test("feeds, platforms and the release workflow template", () => {
   assert.equal(publishPlatform({}), "mac");
   assert.equal(publishPlatform({ installer: "Setup.exe" }), "windows");
   assert.equal(publishPlatform({ platform: "mac", installer: "Setup.exe" }), "mac");
-  assert.throws(() => publishPlatform({ platform: "win" }), /mac or windows/);
+  assert.throws(() => publishPlatform({ platform: "win" }), /mac, windows or ios/);
 
   const both = workflowTemplate("app/v", ["mac", "windows"]);
   assert.match(both, /tags: \['app\/v\*'\]/);

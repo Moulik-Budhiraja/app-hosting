@@ -310,3 +310,25 @@ test("init adds a tag rule for every prefix and keeps the ones already there", a
     await h.cleanup();
   }
 });
+
+test("init with an iOS build sets the certificate and the app's own profile", async () => {
+  const { h, signing, name } = await setup(ghResponder(), "ios");
+  try {
+    const missing = await h.run("init", "--signing-dir", signing);
+    assert.equal(missing.code, 2);
+    assert.match(missing.stderr, new RegExp(`Missing iOS signing files in .*: ios-distribution\\.p12, ios-distribution-password, ${name}\\.mobileprovision`));
+    await writeFile(join(signing, "ios-distribution.p12"), Buffer.from([5, 6]));
+    await writeFile(join(signing, "ios-distribution-password"), "swordfish\n");
+    await writeFile(join(signing, `${name}.mobileprovision`), Buffer.from([7, 8]));
+    const result = await h.run("init", "--signing-dir", signing);
+    assert.equal(result.code, 0, result.stderr);
+    const secrets = Object.fromEntries(h.gh.calls.filter((call) => call.args[0] === "secret").map((call) => [call.args[2], call.options?.input]));
+    assert.equal(secrets.IOS_CERTIFICATE_BASE64, Buffer.from([5, 6]).toString("base64"));
+    assert.equal(secrets.IOS_CERTIFICATE_PASSWORD, "swordfish");
+    assert.equal(secrets.IOS_PROFILE_BASE64, Buffer.from([7, 8]).toString("base64"));
+    assert.equal(secrets.APPLE_CERTIFICATE_BASE64, undefined);
+    assert.match(await readFile(join(h.dir, ".github/workflows/release.yml"), "utf8"), /release-ios\.yml@main/);
+  } finally {
+    await h.cleanup();
+  }
+});

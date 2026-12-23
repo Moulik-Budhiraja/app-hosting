@@ -1,0 +1,112 @@
+# Builds, signs and publishes the iOS build of an app when its repo pushes a
+# release tag. Apps call it from .github/workflows/release.yml, next to
+# release-mac.yml when they ship for the Mac too:
+#
+#   jobs:
+#     ios:
+#       uses: Moulik-Budhiraja/app-hosting/.github/workflows/release-ios.yml@main
+#       secrets: inherit
+#
+# Everything app-specific comes from the repo's apps.json (builds.ios, see DESIGN.md).
+# Only for repos owned by Moulik-Budhiraja, like release-mac.yml. It wraps
+# actions/release-ios.
+name: Release iOS app
+
+on:
+  workflow_call:
+    inputs:
+      directory:
+        description: Folder holding apps.json, relative to the repo root.
+        type: string
+        default: .
+      tooling-ref:
+        description: >-
+          Ref of Moulik-Budhiraja/app-hosting to take the scripts and CLI from. Keep it
+          the same as the ref after @ in `uses:`; GitHub doesn't tell a called
+          workflow which ref it was called at.
+        type: string
+        default: main
+      notes-file:
+        description: >-
+          Release notes file, relative to the repo root. When it holds text it's the
+          release notes; otherwise the annotated tag's message is. See the action.
+        type: string
+        default: ''
+      build-secrets:
+        description: >-
+          Names of extra secrets the build command needs, separated by spaces,
+          commas or newlines, such as GOOGLE_OAUTH_CLIENT_BASE64. Each one comes
+          from the caller (secrets: inherit, including the production
+          environment) and reaches the build step as an environment variable of
+          the same name. The run fails if one isn't set.
+        type: string
+        default: ''
+    secrets:
+      IOS_CERTIFICATE_BASE64:
+        required: false
+      IOS_CERTIFICATE_PASSWORD:
+        required: false
+      IOS_PROFILE_BASE64:
+        required: false
+      APPS_TOKEN:
+        required: false
+
+permissions:
+  contents: read
+
+jobs:
+  release:
+    name: Build, sign and publish
+    runs-on: [self-hosted, macos-ephemeral]
+    timeout-minutes: 90
+    environment: production
+    permissions:
+      contents: read
+    concurrency:
+      group: release-ios-${{ github.repository }}
+      cancel-in-progress: false
+    steps:
+      # The steps live in actions/release-ios, which apps owned by other
+      # accounts call from their own job. Check out the app first: checking it
+      # out later would clean .apps-tooling away.
+      - name: Check out the app
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Check out the release tooling
+        uses: actions/checkout@v4
+        with:
+          repository: Moulik-Budhiraja/app-hosting
+          ref: ${{ inputs.tooling-ref }}
+          path: .apps-tooling
+          persist-credentials: false
+
+      - uses: actions/setup-node@v4
+        if: inputs.build-secrets != ''
+        with:
+          node-version: 24
+
+      # build-secrets names secrets that came with secrets: inherit. Turn them
+      # into build-env lines here, so the action gets only those secrets.
+      - name: Pick the build secrets
+        id: build-env
+        if: inputs.build-secrets != ''
+        shell: bash
+        env:
+          APPS_BUILD_SECRETS: ${{ inputs.build-secrets }}
+          APPS_SECRETS_JSON: ${{ toJSON(secrets) }}
+        run: |
+          node .apps-tooling/scripts/common/build-env.mjs from-secrets >> "$GITHUB_OUTPUT"
+
+      - name: Build, sign and publish
+        uses: ./.apps-tooling/actions/release-ios
+        with:
+          checkout: 'false'
+          directory: ${{ inputs.directory }}
+          apps-token: ${{ secrets.APPS_TOKEN }}
+          ios-certificate-base64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
+          ios-certificate-password: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
+          ios-profile-base64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          build-env: ${{ steps.build-env.outputs.build_env }}
+          notes-file: ${{ inputs.notes-file }}

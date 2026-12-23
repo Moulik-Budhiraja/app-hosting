@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { basename, resolve } from "node:path";
 import { ApiError, type Role, type UploadStart } from "../api.js";
-import { isPlatform, MINIMUM_SYSTEM, PLATFORM_NAMES, readAppFile, type Platform } from "../appfile.js";
+import { isPlatform, MINIMUM_SYSTEM, MINIMUM_SYSTEM_EXAMPLE, PLATFORM_NAMES, readAppFile, type Platform } from "../appfile.js";
 import { client, formatBytes, type Deps, type Out } from "../context.js";
 import { CliError, EXIT, usage } from "../errors.js";
 import { readIcon } from "../icon.js";
@@ -23,6 +23,8 @@ export interface PublishOptions {
   zip?: string;
   blockmap?: string;
   installer?: string;
+  ipa?: string;
+  bundleId?: string;
   minimumSystemVersion?: string;
   icon?: string;
 }
@@ -59,10 +61,10 @@ class Progress {
   }
 }
 
-/** Which platform a publish is for: --platform, else Windows when there's an --installer. */
-export function publishPlatform(options: Pick<PublishOptions, "platform" | "installer">): Platform {
-  if (options.platform === undefined) return options.installer ? "windows" : "mac";
-  if (!isPlatform(options.platform)) throw usage(`--platform must be mac or windows, not "${options.platform}".`);
+/** Which platform a publish is for: --platform, else the one --installer or --ipa belongs to. */
+export function publishPlatform(options: Pick<PublishOptions, "platform" | "installer" | "ipa">): Platform {
+  if (options.platform === undefined) return options.installer ? "windows" : options.ipa ? "ios" : "mac";
+  if (!isPlatform(options.platform)) throw usage(`--platform must be mac, windows or ios, not "${options.platform}".`);
   return options.platform;
 }
 
@@ -74,7 +76,15 @@ export async function publishCommand(deps: Deps, out: Out, options: PublishOptio
   const platform = publishPlatform(options);
   const inputs: { path: string; role: Role }[] = [];
 
-  if (platform === "mac") {
+  if (platform === "ios" ? !options.ipa : options.ipa || options.bundleId) {
+    throw usage(platform === "ios" ? "Pass --ipa <path>. Every iOS release needs an .ipa." : "--ipa and --bundle-id are for iOS.");
+  }
+  if (platform === "ios") {
+    if (options.dmg || options.zip || options.blockmap || options.installer) throw usage("iOS releases take only --ipa <path>.");
+    if (!basename(options.ipa!).endsWith(".ipa")) throw usage(`${basename(options.ipa!)}: the iOS app must end in .ipa.`);
+    if (!options.bundleId) throw usage("Pass --bundle-id <id>, the iOS app's bundle ID. Its install manifest names it.");
+    inputs.push({ path: options.ipa!, role: "ipa" });
+  } else if (platform === "mac") {
     if (options.installer) throw usage("--installer is for Windows. Pass --platform windows, or --dmg for macOS.");
     if (!options.dmg) throw usage("Pass --dmg <path>. Every macOS release needs a DMG.");
     if (file.updater === "sparkle" && (options.zip || options.blockmap)) {
@@ -100,7 +110,7 @@ export async function publishCommand(deps: Deps, out: Out, options: PublishOptio
   }
   if (options.blockmap) inputs.push({ path: options.blockmap, role: "blockmap" });
   if (options.minimumSystemVersion && !MINIMUM_SYSTEM[platform].test(options.minimumSystemVersion)) {
-    throw usage(`--minimum-system-version should look like ${platform === "mac" ? "13.0" : "10.0 or 10.0.17763"} on ${PLATFORM_NAMES[platform]}.`);
+    throw usage(`--minimum-system-version should look like ${MINIMUM_SYSTEM_EXAMPLE[platform]} on ${PLATFORM_NAMES[platform]}.`);
   }
 
   const notes = options.notesFile ? await readFile(resolve(options.dir, options.notesFile), "utf8") : undefined;
@@ -138,7 +148,8 @@ export async function publishCommand(deps: Deps, out: Out, options: PublishOptio
   }
 
   let edSignature: string | undefined;
-  if (file.updater === "sparkle") {
+  // iOS checks Apple's own signature, so its files don't get a Sparkle one.
+  if (file.updater === "sparkle" && platform !== "ios") {
     const key = deps.env.SPARKLE_PRIVATE_KEY?.trim()
       || await deps.secrets.get(SPARKLE_SERVICE, sparkleAccount(file.remote.name, file.app));
     if (!key) {
@@ -167,6 +178,7 @@ export async function publishCommand(deps: Deps, out: Out, options: PublishOptio
     build,
     ...(notes !== undefined ? { notes } : {}),
     ...(options.minimumSystemVersion ? { minimumSystemVersion: options.minimumSystemVersion } : {}),
+    ...(options.bundleId ? { bundleIdentifier: options.bundleId } : {}),
     ...(edSignature ? { edSignature } : {}),
     files: files.map(({ name, role, size, sha256 }) => ({ name, role, size, sha256 })),
   };

@@ -3,7 +3,7 @@ import type { AppRecord, Platform, Release, ReleaseFile, Role, Updater } from '.
 import { channelOf } from './versions.ts';
 import type { Channel } from './versions.ts';
 
-export const PLATFORM_NAMES: Record<Platform, string> = { mac: 'macOS', windows: 'Windows' };
+export const PLATFORM_NAMES: Record<Platform, string> = { mac: 'macOS', windows: 'Windows', ios: 'iOS' };
 
 /** Each updater's feed file names, and the platform and channel each one serves. */
 export const FEEDS: Record<Updater, Record<string, { platform: Platform; channel: Channel }>> = {
@@ -22,13 +22,15 @@ export const FEEDS: Record<Updater, Record<string, { platform: Platform; channel
   },
 };
 
-export function feedName(updater: Updater, platform: Platform, channel: Channel = 'stable'): string {
-  return Object.entries(FEEDS[updater]).find(([, feed]) => feed.platform === platform && feed.channel === channel)![0];
+/** A platform's feed, or null for iOS: its apps read latest.json, and install through a manifest. */
+export function feedName(updater: Updater, platform: Platform, channel: Channel = 'stable'): string | null {
+  return Object.entries(FEEDS[updater]).find(([, feed]) => feed.platform === platform && feed.channel === channel)?.[0] ?? null;
 }
 
-/** The visitor's platform from their User-Agent, or null when it's neither. */
+/** The visitor's platform from their User-Agent, or null when it's none of them. Safari on an iPad says it's a Mac. */
 export function detectPlatform(userAgent: string | undefined): Platform | null {
   if (!userAgent) return null;
+  if (/iPhone|iPad|iPod/.test(userAgent)) return 'ios';
   if (userAgent.includes('Windows')) return 'windows';
   if (/Macintosh|Mac OS X|Darwin/.test(userAgent)) return 'mac';
   return null;
@@ -56,9 +58,11 @@ export function fileWithRole(release: Release, platform: Platform, role: Role): 
   return release.files.find((file) => file.platform === platform && file.role === role);
 }
 
-/** The file people download on a platform: the DMG on macOS, the installer on Windows. */
+const DOWNLOAD_ROLES: Record<Platform, Role> = { mac: 'dmg', windows: 'installer', ios: 'ipa' };
+
+/** The file people download on a platform: the DMG on macOS, the installer on Windows, the .ipa on iOS. */
 export function downloadFile(release: Release, platform: Platform): ReleaseFile | undefined {
-  return fileWithRole(release, platform, platform === 'mac' ? 'dmg' : 'installer');
+  return fileWithRole(release, platform, DOWNLOAD_ROLES[platform]);
 }
 
 /** A release's notes as a platform shows them: its own when it has them, else the release's. */
@@ -74,6 +78,57 @@ export function platformDate(release: Release, platform: Platform): string {
 /** Path of a release file relative to the app's root, such as releases/1.2.3/App.dmg. */
 export function releasePath(release: Release, file: ReleaseFile): string {
   return `releases/${release.version}/${encodeURIComponent(file.name)}`;
+}
+
+/** The name an iOS release's install manifest is served under, next to its files. */
+export const MANIFEST = 'manifest.plist';
+
+/**
+ * The link that installs an iOS release when it's tapped on an iPhone or iPad.
+ * iOS fetches the manifest by itself, so its URL is absolute and carries the link key.
+ */
+export function installUrl(app: AppRecord, release: Release, publicUrl: string, query = ''): string {
+  const manifest = withQuery(`${publicUrl}/${app.name}/releases/${release.version}/${MANIFEST}`, query);
+  return `itms-services://?action=download-manifest&url=${encodeURIComponent(manifest)}`;
+}
+
+/** The manifest iOS reads to install a release, or null when the release has no iOS files. */
+export function installManifest(app: AppRecord, release: Release, publicUrl: string, iconUrl: string | null, query = ''): string | null {
+  const file = downloadFile(release, 'ios');
+  const bundle = release.platforms.ios?.bundleIdentifier;
+  if (!file || !bundle) return null;
+  const asset = (kind: string, url: string) => [
+    '        <dict>',
+    `          <key>kind</key><string>${kind}</string>`,
+    `          <key>url</key><string>${escapeHtml(url)}</string>`,
+    '        </dict>',
+  ];
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    '<dict>',
+    '  <key>items</key>',
+    '  <array>',
+    '    <dict>',
+    '      <key>assets</key>',
+    '      <array>',
+    ...asset('software-package', withQuery(`${publicUrl}/${app.name}/${releasePath(release, file)}`, query)),
+    ...(iconUrl ? [...asset('display-image', iconUrl), ...asset('full-size-image', iconUrl)] : []),
+    '      </array>',
+    '      <key>metadata</key>',
+    '      <dict>',
+    `        <key>bundle-identifier</key><string>${escapeHtml(bundle)}</string>`,
+    `        <key>bundle-version</key><string>${release.build}</string>`,
+    '        <key>kind</key><string>software</string>',
+    `        <key>title</key><string>${escapeHtml(app.title)}</string>`,
+    '      </dict>',
+    '    </dict>',
+    '  </array>',
+    '</dict>',
+    '</plist>',
+    '',
+  ].join('\n');
 }
 
 /**
