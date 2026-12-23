@@ -136,7 +136,7 @@ function formatSystem(platform: Platform, version: string): string {
 
 /**
  * Safari on an iPad says it's a Mac, so only the page itself can tell: a Mac has
- * no touch screen. It moves an iPad from the Mac page to the iOS one, and shows
+ * no touch screen. It moves an iPad from the page it was given to the iOS one, and shows
  * the install button there, with earlier versions as install links too. The text never changes, since the response's
  * content-security-policy names its hash.
  */
@@ -232,7 +232,7 @@ export function appPage(
   if (side) body += `<span class="side">${side}</span>`;
   body += '</div></header>';
   // This one runs before the rest of the page shows, since an iPad is about to leave it.
-  if (platform === 'mac' && !choice.requested && others.includes('ios')) {
+  if (platform !== 'ios' && choice.requested !== platform && others.includes('ios')) {
     body += `<span hidden data-ios="${pageOf('ios')}"></span><script>${IPAD_SCRIPT}</script>`;
   }
 

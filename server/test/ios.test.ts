@@ -204,6 +204,22 @@ describe('iOS releases', () => {
     assert.equal((await get('download?channel=beta')).status, 404);
   });
 
+  test('an iPad finds the iOS page of an app that has no Mac release', async () => {
+    assert.equal((await api(h, 'POST', '/api/apps', { name: 'winpad', title: 'Winpad', updater: 'sparkle', sparklePublicKey: keys.publicKey })).status, 201);
+    const data = randomBytes(300);
+    assert.equal((await publish(h, 'winpad', { version: '1.0.0', platform: 'windows', edSignature: keys.sign(data) }, [{ name: 'App-Setup-1.0.0.exe', role: 'installer', data }])).status, 201);
+    assert.equal((await ios('winpad', '1.0.0')).status, 201);
+    const download = await fetch(`${h.base}/winpad/download`, { headers: { 'user-agent': MAC_UA }, redirect: 'manual' });
+    assert.equal(download.headers.get('location'), './');
+    for (const path of ['/winpad/', '/winpad/?platform=mac']) {
+      const html = await page(path, MAC_UA);
+      assert.ok(html.includes('Download for Windows'));
+      assert.match(html, /data-ios="\?platform=ios"><\/span><script>/);
+    }
+    // A page that was asked for stays.
+    for (const path of ['/winpad/?platform=windows', '/both/?platform=mac']) assert.ok(!(await page(path, MAC_UA)).includes('<script'));
+  });
+
   test("the page's script is the one its security policy allows", async () => {
     for (const path of ['/both/', '/both/?platform=ios']) {
       const res = await fetch(`${h.base}${path}`, { headers: { 'user-agent': MAC_UA } });

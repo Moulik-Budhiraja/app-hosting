@@ -385,8 +385,8 @@ On iOS the button says "Install" and opens the release's `installUrl`. Only an i
 iPad can open that, so other visitors see "Open this page on your iPhone or iPad". The
 page also says "Registered devices only", because an ad hoc build installs only on the
 devices in its profile. Safari on an iPad sends a Mac's User-Agent, so a one-line script
-checks for a touch screen: it moves an iPad from the Mac page to the iOS one, and shows
-the button there. A page opened with `?platform=mac` stays put.
+checks for a touch screen: it moves an iPad from the Mac or Windows page to the iOS
+one, and shows the button there. A page opened with its own `?platform=` stays put.
 
 The pages and the app list never show a beta. People who should run one get its link:
 `download/<platform>?channel=beta`, or the file's own URL. iOS installs only from a page,
