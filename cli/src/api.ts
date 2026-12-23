@@ -1,7 +1,7 @@
-import type { Platform } from "./appfile.js";
+import { PLATFORMS, type Platform } from "./appfile.js";
 import { CliError, EXIT } from "./errors.js";
 
-export type Role = "dmg" | "zip" | "blockmap" | "installer";
+export type Role = "dmg" | "zip" | "blockmap" | "installer" | "ipa";
 
 export interface ReleaseFile {
   name: string;
@@ -18,6 +18,7 @@ export interface ReleaseFile {
 export interface PlatformRelease {
   publishedAt?: string;
   minimumSystemVersion?: string;
+  bundleIdentifier?: string;
 }
 
 export interface Release {
@@ -43,7 +44,7 @@ export function hasPlatform(release: Release, platform: Platform): boolean {
 
 /** The platforms a release has files for, macOS first. */
 export function releasePlatforms(release: Release): Platform[] {
-  return (["mac", "windows"] as const).filter((platform) => hasPlatform(release, platform));
+  return PLATFORMS.filter((platform) => hasPlatform(release, platform));
 }
 
 /** When a platform of a release was published, falling back to the release itself. */
@@ -97,9 +98,10 @@ export interface NewLink extends LinkInfo {
   urls: {
     page: string;
     download: string;
-    downloads: Record<Platform, string>;
-    feeds: Record<Platform, string>;
-    betaFeeds: Record<Platform, string>;
+    downloads: Partial<Record<Platform, string>>;
+    /** iOS has no feed. */
+    feeds: Partial<Record<Platform, string>>;
+    betaFeeds: Partial<Record<Platform, string>>;
   };
 }
 
@@ -109,6 +111,7 @@ export interface UploadStart {
   build?: number;
   notes?: string;
   minimumSystemVersion?: string;
+  bundleIdentifier?: string;
   edSignature?: string;
   files: { name: string; role: Role; size: number; sha256: string }[];
 }

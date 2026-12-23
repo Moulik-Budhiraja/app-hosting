@@ -3,7 +3,7 @@
 # a platform, and false if not. Files without a platform are mac files, from
 # releases published before Windows support.
 #
-#   scripts/common/published.sh <remote url> <app> <version> <mac|windows>
+#   scripts/common/published.sh <remote url> <app> <version> <mac|windows|ios>
 #
 # Reads /<app>/releases/<version>.json, which is 404 for a missing or withdrawn
 # release, and /<app>/app.json to tell that apart from a missing app. Servers

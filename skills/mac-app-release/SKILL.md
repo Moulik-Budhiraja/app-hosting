@@ -1,6 +1,6 @@
 ---
 name: mac-app-release
-description: Set up or fix releases for a Mac or Windows desktop app — auto-updates (Sparkle, WinSparkle or electron-updater), Developer ID signing and notarization, Windows code signing with Azure Artifact Signing, DMGs and Windows installers (NSIS, .exe, .msi), update feeds, download pages, release workflows on GitHub Actions. Use whenever a Mac or Windows app needs to ship, update itself, be signed or notarized, get a download link, or when a release, signature or update feed is broken. Covers native Swift/AppKit apps (Xcode, xcodegen or SwiftPM + script), native Windows apps with WinSparkle, and Electron apps on both platforms.
+description: Set up or fix releases for a Mac or Windows desktop app — auto-updates (Sparkle, WinSparkle or electron-updater), Developer ID signing and notarization, Windows code signing with Azure Artifact Signing, DMGs and Windows installers (NSIS, .exe, .msi), update feeds, download pages, release workflows on GitHub Actions. Use whenever a Mac or Windows app needs to ship, update itself, be signed or notarized, get a download link, or when a release, signature or update feed is broken. Covers native Swift/AppKit apps (Xcode, xcodegen or SwiftPM + script), native Windows apps with WinSparkle, Electron apps on both platforms, and iPhone and iPad apps installed from the same download page (ad hoc signing, .ipa).
 ---
 
 # Mac and Windows app releases
@@ -16,6 +16,9 @@ How a release works: you push a tag `v1.2.3` on main. The app's
   the Developer ID, notarizes the app and the DMG, and runs `apps publish`.
 - The Windows job runs on a Windows runner. It builds the installer, signs it with
   Azure Artifact Signing, and runs `apps publish --platform windows`.
+- The iOS job, for apps with an iPhone and iPad version, runs on the `macos-ephemeral`
+  runner too. It signs the app with an ad hoc profile and runs
+  `apps publish --platform ios`. See "iPhone and iPad" below.
 
 The steps live in the composite actions `actions/release-mac` and
 `actions/release-windows`. How `release.yml` reaches them depends on who owns the repo,
@@ -211,6 +214,43 @@ releases, and the longest prefix the tag starts with gives the version, so `v0.7
 the Mac workflow triggers on `v*`, the Windows one on `v*` and `win-v*`. Then `v1.2.3`
 releases both platforms from one commit with the same version, and `win-v1.2.3` releases
 Windows only. `apps init` adds an environment tag rule for every prefix.
+
+## iPhone and iPad
+
+An app's iOS version ships from the same tag, repo and download page. It's signed ad hoc,
+so it installs only on devices registered on the Apple team, without the App Store.
+
+1. **Build.** Add this next to `mac` in `builds`:
+   ```json
+   "ios": { "kind": "native", "command": "./scripts/build-ios.sh",
+            "archive": "build/MyApp-iOS.xcarchive", "ipaName": "MyApp" }
+   ```
+   The command leaves an unsigned archive:
+   `xcodebuild archive -scheme MyAppiOS -destination 'generic/platform=iOS' -archivePath build/MyApp-iOS MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=`.
+   Apps with extensions (widgets, share sheets) aren't supported yet.
+2. **Signing.** Make an Ad Hoc profile for the bundle ID at developer.apple.com, with the
+   Apple Distribution certificate and the devices that should get the app. Ask the user
+   which devices to include. Put `ios-distribution.p12`, `ios-distribution-password` and
+   `<app>.mobileprovision` in `~/.config/predictor-release`. `apps init` turns them into
+   the `IOS_*` secrets.
+3. **Workflow.** Add a job that calls `release-ios.yml`, or `actions/release-ios` in a
+   repo owned by someone else. `apps init` writes it when `release.yml` doesn't exist yet.
+4. **Install.** On the iPhone or iPad, open `<remote>/<app>/` and tap Install. A private
+   app needs its link, `?key=` included.
+5. **Updates.** iOS has no Sparkle. The app reads
+   `<remote>/<app>/latest.json?platform=ios` (with the `updates` key for a private app),
+   compares `version` with its own, and opens `installUrl` when the user agrees. iOS then
+   asks for confirmation and replaces the app.
+
+To add a device, register it, make the profile again with it, update
+`IOS_PROFILE_BASE64`, and release a new version. The installed app stops opening when the
+profile expires, so ship a build with a new one first. The job warns when 30 days or less
+are left.
+
+- **"Unable to install" on the device.** Its UDID isn't in the profile, or it runs an
+  older iOS than the app needs.
+- **"the certificate isn't one the profile names".** The profile was made with another
+  certificate. Make it again with the one in `ios-distribution.p12`.
 
 ## Beta releases
 
@@ -445,7 +485,8 @@ installer, so the installer must close the running app (or the app must quit thr
 
 ## Rules
 
-- Everything goes through `apps.json`, `release-mac.yml` and `release-windows.yml`. If
+- Everything goes through `apps.json`, `release-mac.yml`, `release-windows.yml` and
+  `release-ios.yml`. If
   an app needs something the standard can't do, change the shared tooling in
   `Moulik-Budhiraja/app-hosting`, test it, and update `DESIGN.md`. Don't fork a copy
   into the app.

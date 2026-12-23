@@ -435,7 +435,47 @@ test("sparkle app on macOS and Windows: one release, each platform published on 
       [["--installer", "DualDraw-1.0.0.dmg"], /must end in \.exe or \.msi/],
       [["--installer", "DualDraw-Setup-1.0.0.exe", "--blockmap", "x.blockmap"], /--blockmap is for electron apps/],
       [["--installer", "DualDraw-Setup-1.0.0.exe", "--minimum-system-version", "Windows 10"], /10\.0 or 10\.0\.17763 on Windows/],
-      [["--platform", "linux", "--dmg", "x.dmg"], /--platform must be mac or windows/],
+      [["--platform", "linux", "--dmg", "x.dmg"], /--platform must be mac, windows or ios/],
+    ];
+    for (const [args, message] of cases) {
+      const result = await h.run("publish", "--version", "1.1.0", ...args);
+      assert.equal(result.code, 2, args.join(" "));
+      assert.match(result.stderr, message);
+    }
+  } finally {
+    await h.cleanup();
+  }
+});
+
+test("iOS: the .ipa joins the Mac release, without a Sparkle signature", async () => {
+  const h = await loggedIn();
+  try {
+    const created = await h.run("create", "pocket-draw", "--remote", "moulik", "--updater", "sparkle", "--title", "Pocket Draw", "--platforms", "mac,ios");
+    assert.equal(created.code, 0, created.stderr);
+    assert.match(created.stdout, /pocket-draw\/latest\.json\?platform=ios/);
+    await writeFile(join(h.dir, "PocketDraw-1.0.0.dmg"), Buffer.alloc(4000, 1));
+    await writeFile(join(h.dir, "PocketDraw-1.0.0.ipa"), Buffer.alloc(5000, 2));
+    assert.equal((await h.run("publish", "--version", "1.0.0", "--dmg", "PocketDraw-1.0.0.dmg")).code, 0);
+    assert.equal((await h.run("status", "--expect", "1.0.0")).code, 1);
+
+    const ios = await h.run("publish", "--version", "1.0.0", "--ipa", "PocketDraw-1.0.0.ipa", "--bundle-id", "dev.moulik.PocketDraw", "--minimum-system-version", "18.0", "--json");
+    assert.equal(ios.code, 0, ios.stderr);
+    assert.equal(JSON.parse(ios.stdout).platform, "ios");
+    const [stored, ...rest] = server.apps.get("pocket-draw")!.releases;
+    assert.equal(rest.length, 0);
+    assert.deepEqual(stored!.files.map((file) => [file.platform, file.role, Boolean(file.edSignature)]), [["mac", "dmg", true], ["ios", "ipa", false]]);
+    assert.equal(stored!.platforms.ios!.bundleIdentifier, "dev.moulik.PocketDraw");
+    const status = await h.run("status", "--expect", "1.0.0");
+    assert.equal(status.code, 0, status.stderr);
+    assert.match(status.stdout, /iOS\n    Latest release: 1\.0\.0/);
+
+    const cases: [string[], RegExp][] = [
+      [["--platform", "ios"], /Pass --ipa/],
+      [["--ipa", "PocketDraw-1.0.0.ipa"], /Pass --bundle-id/],
+      [["--ipa", "PocketDraw-1.0.0.dmg", "--bundle-id", "a.b"], /must end in \.ipa/],
+      [["--ipa", "PocketDraw-1.0.0.ipa", "--bundle-id", "a.b", "--dmg", "PocketDraw-1.0.0.dmg"], /take only --ipa/],
+      [["--platform", "mac", "--dmg", "PocketDraw-1.0.0.dmg", "--bundle-id", "a.b"], /are for iOS/],
+      [["--ipa", "PocketDraw-1.0.0.ipa", "--bundle-id", "a.b", "--minimum-system-version", "iOS 18"], /look like 18\.0 on iOS/],
     ];
     for (const [args, message] of cases) {
       const result = await h.run("publish", "--version", "1.1.0", ...args);

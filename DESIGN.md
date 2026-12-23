@@ -1,7 +1,7 @@
 # app-hosting: design and contracts
 
 One standard way to build, sign and ship auto-updating desktop apps for macOS and
-Windows. The server, CLI, workflows and skill in this repo all follow this file. If
+Windows, and their iPhone and iPad versions. The server, CLI, workflows and skill in this repo all follow this file. If
 you change a contract here, change every part that uses it.
 
 ## Pieces
@@ -14,23 +14,25 @@ you change a contract here, change every part that uses it.
   (erasable syntax only: no enums, no parameter properties, `.ts` import suffixes).
 - `cli/`: the `apps` command. It knows several remotes, like git, and is logged in to
   each one separately. Node ≥ 22, compiled with `tsc` to `dist/`.
-- `actions/release-mac` and `actions/release-windows`: composite actions with the release
+- `actions/release-mac`, `actions/release-windows` and `actions/release-ios`: composite actions with the release
   steps for one platform, run on a release tag. Apps owned by other accounts call them
-  from their own jobs. `.github/workflows/release-mac.yml` and `release-windows.yml` are
-  reusable workflows that wrap them for apps under `Moulik-Budhiraja`. They use `scripts/common/`
+  from their own jobs. `.github/workflows/release-mac.yml`, `release-windows.yml` and
+  `release-ios.yml` are reusable workflows that wrap them for apps under `Moulik-Budhiraja`. They use `scripts/common/`
   (`read-config.mjs` and its `read-config.sh` wrapper, `check-tag.sh`, `published.sh`,
   `check-feed.sh`, `build-env.mjs`, `with-build-secrets.mjs`),
-  `scripts/mac/*.sh` and `scripts/windows/*.ps1`.
+  `scripts/mac/*.sh`, `scripts/windows/*.ps1` and `scripts/ios/build-release.sh`.
 - `skills/mac-app-release/SKILL.md`: tells agents to use all of the above instead of
-  building release setups by hand. It covers Windows too, despite the name.
+  building release setups by hand. It covers Windows and iOS too, despite the name.
 
 ## Words
 
 - **remote**: one server, such as `moulik` or `proletic`.
 - **app**: a name unique on its remote, matching `^[a-z0-9][a-z0-9-]{1,39}$`. Each app
   lives on exactly one remote. Reserved names: `api`, `healthz`, `assets`, `download`.
-- **platform**: `mac` or `windows`. An app ships for one or both.
-- **updater**: the app's update framework family, the same on every platform:
+- **platform**: `mac`, `windows` or `ios`. An app ships for one or more of them. `ios`
+  covers iPhone and iPad.
+- **updater**: the app's update framework family, the same on macOS and Windows. iOS has
+  none: an iOS app reads `latest.json` and offers its `installUrl` itself.
   - `sparkle`: native apps. Sparkle on macOS, WinSparkle on Windows. Both read a
     Sparkle appcast and check Ed25519 (`sparkle:edSignature`) signatures, so one key
     pair serves both platforms.
@@ -84,7 +86,7 @@ you change a contract here, change every part that uses it.
 }
 ```
 
-- `builds` needs at least one of `mac` and `windows`. The older form, a top-level
+- `builds` needs at least one of `mac`, `windows` and `ios`. The older form, a top-level
   `build` object, still reads as `builds.mac`. A file can't have both `build` and
   `builds`. Tools that write `apps.json` write `builds`.
 - `tagPrefix` defaults to `"v"`. A monorepo can use `"app/v"`, in which case the tag
@@ -103,7 +105,7 @@ you change a contract here, change every part that uses it.
   should protect those branches the way it protects `main`, because a tag on one of
   them releases to everyone.
 - A `native` build must use `sparkle`, and an `electron` build must use `electron`, on
-  both platforms.
+  macOS and Windows. An `ios` build goes with either.
 - Paths stay inside the repo: no leading `/` or `~`, and no `..`. Artifact paths can use
   `{version}`.
 
@@ -159,6 +161,27 @@ Electron builds on either platform, with electron-builder 26 (seen on the Window
   side. Mac releases take the icon from the built app, so a Windows icon is only
   needed for Windows-only apps.
 
+### `builds.ios`
+
+```json
+"ios": {
+  "kind": "native",
+  "command": "./scripts/build-ios.sh",
+  "archive": "build/ScreenDraw-iOS.xcarchive",
+  "ipaName": "ScreenDraw"
+}
+```
+
+- `kind` is always `"native"`, whichever updater the app has.
+- The workflow runs `command` with `VERSION` and `BUILD` set. The command must leave an
+  **unsigned** `.xcarchive` for iOS devices at `archive`
+  (`xcodebuild archive -destination 'generic/platform=iOS' CODE_SIGNING_ALLOWED=NO`).
+  The workflow puts the ad hoc profile in the app, signs it, packs
+  `<ipaName>-<version>.ipa` and publishes that.
+- `ipaName` defaults to the archive's name.
+- `icon` (optional): a PNG for the download page, as on Windows. Only iOS-only apps need it.
+- Apps with extensions (`.appex`) aren't supported yet, since each needs a profile of its own.
+
 ## Server
 
 Environment:
@@ -207,7 +230,9 @@ temporary file followed by a rename.
   platform's feeds and download page show its own notes when it has them, else the
   release's, so an app can say different things on each platform.
 - `edSignature` sits on the file that the updater downloads: the DMG on macOS and the
-  installer on Windows. Only `sparkle` apps have it.
+  installer on Windows. Only `sparkle` apps have it, and never on an `.ipa`, which iOS
+  checks by Apple's own signature.
+- `platforms.ios` also has `bundleIdentifier`, which the install manifest names.
 - Older `release.json` files have no `platforms`, no `platform` on files, and keep
   `minimumSystemVersion` and `edSignature` at the top. The server reads them as a
   macOS-only release: files are `mac`, `platforms.mac` takes the top-level
@@ -222,6 +247,7 @@ File roles, per updater and platform. Each platform of a release has exactly the
 | `sparkle` | `windows` | one `installer` (`.exe` or `.msi`), which is also the update |
 | `electron` | `mac` | one `dmg`; one `zip`, the update archive; optionally a `blockmap` named `<zip name>.blockmap` |
 | `electron` | `windows` | one `installer` (`.exe`, NSIS), which is also the update; optionally a `blockmap` named `<installer name>.blockmap` |
+| either | `ios` | one `ipa` |
 
 A platform's **live releases** on a channel are the non-withdrawn releases with files
 for that platform that the channel offers, newest first. Its **latest release** is the
@@ -239,16 +265,18 @@ Everything outside `/api` is public and read-only. These are all of it:
 | `GET /` | HTML list of apps: icon, title, newest live version on any platform |
 | `GET /<app>/` | HTML download page for one platform, see below |
 | `GET /<app>/app.json` | the app's public metadata, see below |
-| `GET /<app>/latest.json` | `{"mac": <release> \| null, "windows": <release> \| null}`: each platform's latest release |
-| `GET /<app>/latest.json?platform=mac\|windows` | that platform's latest release; 404 if it has none, 400 for another platform |
+| `GET /<app>/latest.json` | `{"mac": <release> \| null, "windows": <release> \| null, "ios": <release> \| null}`: each platform's latest release |
+| `GET /<app>/latest.json?platform=mac\|windows\|ios` | that platform's latest release; 404 if it has none, 400 for another platform |
 | `?channel=beta` on `latest.json`, `releases.json`, `download` and `download/<platform>` | the same for the beta channel. `?channel=stable` is the default, and any other value answers 400 |
 | `GET /<app>/releases.json` | one page of live releases, newest first: `{"releases": [...], "next": <url> \| null}`, see below |
 | `GET /<app>/releases/<version>.json` | one live release, stable or beta; 404 if it doesn't exist or is withdrawn |
 | `GET /<app>/releases/<version>/<file>` | artifact, with `Content-Length`, `ETag` and Range support |
+| `GET /<app>/releases/<version>/manifest.plist` | the manifest iOS reads to install a live release; 404 if it has no iOS files. Built when asked for, so it isn't among the release's files |
 | `GET /<app>/icon.png` | the app's icon. Pages link to `icon.png?v=<first 12 hex of its sha256>`, which is cached for good; without a matching `v` it's `no-cache` |
 | `GET /<app>/download` | 302 to the visitor's platform's download, see below |
 | `GET /<app>/download/mac` | 302 to the latest macOS DMG |
 | `GET /<app>/download/windows` | 302 to the latest Windows installer |
+| `GET /<app>/download/ios` | 302 to the latest `.ipa` |
 | `GET /<app>/appcast.xml` | Sparkle feed for macOS (sparkle apps only): the newest 10 live releases |
 | `GET /<app>/appcast-windows.xml` | WinSparkle feed for Windows (sparkle apps only): the newest 10 live releases |
 | `GET /<app>/latest-mac.yml` | electron-updater feed for macOS (electron apps only) |
@@ -278,7 +306,8 @@ unless the request carries one of these:
   key on in every URL it gives out, so a link's page, feeds and JSON lead to files that
   open with the same key: the page's links and icon, the `download` redirects, the
   `/<app>` → `/<app>/` redirect, Sparkle enclosures, the relative URLs in
-  electron-updater feeds, the `url`s in the JSON routes and `releases.json`'s `next`.
+  electron-updater feeds, the `url`s in the JSON routes, `releases.json`'s `next`, and the
+  iOS install link, its manifest and the URLs in that.
   electron-updater also keeps its base URL's query on everything it asks for.
 - `Authorization: Bearer <token>`, where the token is the admin token, a publish token
   for this app, or a link key of this app. URLs then carry no key, since the client
@@ -298,7 +327,10 @@ rotate it by shipping a build with a new link before revoking the old one. Makin
 public app private breaks updates for installed copies whose feed URL has no key.
 
 **The visitor's platform** comes from the User-Agent: `Windows` means `windows`, and
-`Macintosh`, `Mac OS X` or `Darwin` means `mac`. `/download` sends a known platform to
+`iPhone`, `iPad` or `iPod` means `ios`, and any other `Macintosh`, `Mac OS X` or
+`Darwin` means `mac`. Safari on an iPad says it's a Mac, see "Download page". `/download`
+sends an iPhone to the page (`./?platform=ios`), since a downloaded `.ipa` can't be
+installed there. It sends a known platform to
 its download, or to the download page (`./`) if the app has no release for it. Any other
 User-Agent (curl, Linux, bots) gets macOS when the app has a macOS release, and Windows
 otherwise, so `curl -L .../download` keeps returning the DMG. Responses that depend on
@@ -308,7 +340,8 @@ the User-Agent send `Vary: User-Agent` and `Cache-Control: no-cache`.
 `version`, `channel`, `build`, `publishedAt`, `notes`, `platforms`, and `files` (`name`,
 `platform`, `role`, `size`, `url`). It also keeps a top-level `minimumSystemVersion`,
 the macOS one or null, for older readers. It lists the files of every platform, also in
-`latest.json?platform=`.
+`latest.json?platform=`. A release with iOS files also has `installUrl`, the
+`itms-services://` link that installs it when it's opened on an iPhone or iPad.
 
 **`releases.json` pages.** `?limit=N` sets the page size, 1 to 100, default 20.
 `?before=<version>` starts the page after that version, which need not exist. `next`
@@ -321,7 +354,8 @@ still read that form from an older server.
 
 **`app.json`:** `name`, `title`, `updater`, `platforms` (those with a live release),
 `icon` (the versioned `icon.png` URL, or null), and `urls`: `page`, `download`,
-`downloads` and `feeds` keyed by platform (only platforms with a live release),
+`downloads` and `feeds` keyed by platform (only platforms with a live release, and no
+`ios` in `feeds`),
 `latest` and `releases`. It leaves out what only the admin API shows, such as the
 Sparkle public key and publish tokens. It describes the stable channel: a platform
 with only betas isn't listed, and `feeds` are the stable feeds.
@@ -331,16 +365,24 @@ with only betas isn't listed, and `feeds` are the stable feeds.
 Pages follow the Paper file "app-hosting — Download pages redesign": one column, the
 system font, light and dark from `prefers-color-scheme`, and a narrow layout under 600px.
 An app without an icon gets a tile with its initial. Their CSP allows inline styles and
-images from the same origin only.
+images from the same origin only, plus one inline script by its hash (see iOS below).
 
-`/<app>/` shows one platform: `?platform=mac` or `?platform=windows` when given and the
+`/<app>/` shows one platform: `?platform=mac`, `windows` or `ios` when given and the
 app has a live release for it, otherwise the visitor's platform when the app has one,
-otherwise macOS, otherwise Windows. It shows that platform's latest release: version and
+otherwise macOS, otherwise Windows, otherwise iOS. It shows that platform's latest release: version and
 date, a "Download for Mac" or "Download for Windows" button linking to
 `download/<platform>`, the file size and minimum system ("macOS 13 or later",
 "Windows 10 or later"), the release notes, and earlier versions from that platform's
-live releases. When the app also has releases for the other platform, a link under the
-button ("Also for Windows" or "Also for Mac") goes to `?platform=<other>`.
+live releases. When the app also has releases for another platform, a link under the
+button ("Also for Windows", "Also for Mac", "Also for iPhone and iPad") goes to
+`?platform=<other>`.
+
+On iOS the button says "Install" and opens the release's `installUrl`. Only an iPhone or
+iPad can open that, so other visitors see "Open this page on your iPhone or iPad". The
+page also says "Registered devices only", because an ad hoc build installs only on the
+devices in its profile. Safari on an iPad sends a Mac's User-Agent, so a one-line script
+checks for a touch screen: it moves an iPad from the Mac page to the iOS one, and shows
+the button there. A page opened with `?platform=mac` stays put.
 
 The pages and the app list never show a beta. People who should run one get its link:
 `download/<platform>?channel=beta`, or the file's own URL.
@@ -430,12 +472,12 @@ tokens, which are tied to one app and can only call `whoami`, `GET /api/apps/<ap
 
 App views carry `private` (true or false) and `urls`: `page`, `download`, `updateBase`, `icon` when there is one,
 `feeds` (`{"mac": ".../appcast.xml", "windows": ".../appcast-windows.xml"}` for sparkle,
-`{"mac": ".../latest-mac.yml", "windows": ".../latest.yml"}` for electron), and `feed`,
+`{"mac": ".../latest-mac.yml", "windows": ".../latest.yml"}` for electron, never `ios`), and `feed`,
 the macOS feed, for older readers. Release views are `release.json` with a `url` on each
 file.
 
 Starting an upload publishes one platform:
-`{version, platform?, build?, notes?, minimumSystemVersion?, edSignature?, files:[{name,role,size,sha256}]}`.
+`{version, platform?, build?, notes?, minimumSystemVersion?, bundleIdentifier?, edSignature?, files:[{name,role,size,sha256}]}`.
 `platform` defaults to `mac`, so older CLIs keep working. The server checks that:
 - the version is `X.Y.Z` or `X.Y.Z-beta.N`, and either
   - **a new release:** no release has this version, the version is strictly newer than
@@ -460,8 +502,10 @@ Starting an upload publishes one platform:
   `installer` ends in `.exe` or `.msi` (`.exe` only for electron).
 - the sizes are at most 4 GiB.
 - `minimumSystemVersion`, if given, looks like `13.0` on macOS (`^\d{1,2}(\.\d{1,2}){0,2}$`)
-  and like `10.0` or `10.0.17763` on Windows (`^\d{1,2}(\.\d{1,5}){0,2}$`).
-- `edSignature` is given for sparkle apps (base64 of 64 bytes) and not for electron apps.
+  and like `10.0` or `10.0.17763` on Windows (`^\d{1,2}(\.\d{1,5}){0,2}$`). iOS takes the macOS form.
+- `bundleIdentifier` is given for iOS and for no other platform.
+- `edSignature` is given for sparkle apps (base64 of 64 bytes) on macOS and Windows, and
+  not for electron apps or iOS.
 
 It returns 201 `{uploadId, expiresAt, version, build}`.
 
@@ -471,7 +515,7 @@ On commit, the server:
   file (the DMG or the installer) with the app's `sparklePublicKey`, and rejects with 422
   if it doesn't verify
 - computes sha512 (base64)
-- under the app lock, checks the version rules above again. Either platform may have
+- under the app lock, checks the version rules above again. Another platform may have
   committed the release in the meantime: a new release that now exists is checked as a
   new platform for it.
 - moves the files into `releases/<version>/` and writes `release.json` last. A new
@@ -501,9 +545,9 @@ Re-running a commit that already succeeded returns 409 `already_published`.
 | `apps remote add <name> <url>` / `remove <name>` / `list` | manage remotes |
 | `apps login <remote> [--token-stdin]` | prompt for the admin token (hidden), check it with `whoami`, store it |
 | `apps logout <remote>` | forget the token |
-| `apps create <app> --remote <r> --updater sparkle\|electron [--title T] [--kind native\|electron] [--platforms mac,windows] [--private]` | create the app on the remote (for sparkle: generate an Ed25519 key pair, keep the private key in the keychain, send the public key) and write `apps.json` with a default build for each platform. `--platforms` defaults to `mac`. `--private` makes it a private app and a link labelled `updates` that never expires, and prints the feed URLs with its key. A re-run that finds the app makes no link |
+| `apps create <app> --remote <r> --updater sparkle\|electron [--title T] [--kind native\|electron] [--platforms mac,windows,ios] [--private]` | create the app on the remote (for sparkle: generate an Ed25519 key pair, keep the private key in the keychain, send the public key) and write `apps.json` with a default build for each platform. `--platforms` defaults to `mac`. `--private` makes it a private app and a link labelled `updates` that never expires, and prints the feed URLs with its key. A re-run that finds the app makes no link |
 | `apps init [--repo owner/name] [--signing-dir ~/.config/predictor-release]` | in a repo with `apps.json`: create the GitHub `production` environment, allowed only from `<prefix>*` tags, one rule per `tagPrefix` entry (existing rules stay); set the environment secrets (below) for the platforms in `builds`; write `.github/workflows/release.yml` if missing (calling the reusable workflows when the repo's owner is `Moulik-Budhiraja`, and running the composite actions in its own jobs otherwise); for a public repo, require approval for workflows from every external contributor's fork pull request and say that the runner must allowlist the repo; print what the app must contain for each platform |
-| `apps publish --version X [--platform mac\|windows] [--build N] [--notes-file f] [--minimum-system-version v] [--icon png]` and the platform's files: `--dmg p [--zip p] [--blockmap p]` for macOS, `--installer p [--blockmap p]` for Windows | read `apps.json`, sign the update file for sparkle, upload with progress, commit, set the icon if given (a failure there only warns), print the release. `--platform` defaults to `windows` when `--installer` is given and to `mac` otherwise. A version `X.Y.Z-beta.N` publishes to the beta channel; there's no other switch |
+| `apps publish --version X [--platform mac\|windows\|ios] [--build N] [--notes-file f] [--minimum-system-version v] [--icon png]` and the platform's files: `--dmg p [--zip p] [--blockmap p]` for macOS, `--installer p [--blockmap p]` for Windows, `--ipa p --bundle-id id` for iOS | read `apps.json`, sign the update file for sparkle, upload with progress, commit, set the icon if given (a failure there only warns), print the release. `--platform` defaults to `windows` when `--installer` is given and to `mac` otherwise. A version `X.Y.Z-beta.N` publishes to the beta channel; there's no other switch |
 | `apps icon <png>` / `apps icon --remove` | set the app's icon, or remove it (admin) |
 | `apps releases [--app a --remote r]` | list releases, with their platforms. Logged in it reads the admin API, which includes withdrawn ones; otherwise it follows `releases.json`'s `next` pages |
 | `apps withdraw <version>` / `apps restore <version>` | admin |
@@ -526,14 +570,17 @@ Secrets that `apps init` sets on the GitHub `production` environment:
   `AZURE_SIGNING_PUBLISHER`, from `<signing-dir>/azure-signing.json`:
   `{"tenantId","clientId","clientSecret","endpoint","account","profile","publisher"}`.
   `publisher` is the subject name on the Artifact Signing certificate profile.
+- with an `ios` build: `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD` and
+  `IOS_PROFILE_BASE64`, from `<signing-dir>/ios-distribution.p12`,
+  `ios-distribution-password` and `<app>.mobileprovision`
 
 ## Release workflows
 
-The release steps live in two composite actions, `actions/release-mac` and
-`actions/release-windows`. An app repo runs them in one of two forms, and `apps init`
+The release steps live in three composite actions, `actions/release-mac`,
+`actions/release-windows` and `actions/release-ios`. An app repo runs them in one of two forms, and `apps init`
 writes the right one into `.github/workflows/release.yml`. Both forms run the same steps.
 The jobs run in parallel and publish on their own, so one platform failing doesn't hold
-back the other. Re-running a failed job publishes its platform into the same release.
+back the others. Re-running a failed job publishes its platform into the same release.
 
 **The cross-owner rule.** GitHub's `secrets: inherit` only passes secrets to a reusable
 workflow owned by the same user, organization or enterprise as the caller. Environment
@@ -556,7 +603,7 @@ jobs:
     uses: Moulik-Budhiraja/app-hosting/.github/workflows/release-windows.yml@main
     secrets: inherit
 ```
-`release-mac.yml` and `release-windows.yml` (`on: workflow_call`) are thin wrappers: one
+`release-mac.yml`, `release-windows.yml` and `release-ios.yml` (`on: workflow_call`) are thin wrappers: one
 job with `environment: production`, `timeout-minutes: 90` and a non-cancelling
 concurrency group per repo and platform. It checks out the app, checks out
 `Moulik-Budhiraja/app-hosting` into `.apps-tooling` at `tooling-ref`, and runs
@@ -681,7 +728,8 @@ name repeats, or a name would replace a variable the build step already sets (su
 script prints only the names. With no build secrets, the build step runs the build
 script directly. `release-local.sh` takes the same variables from the shell that runs it.
 
-The action's steps, on both platforms:
+The action's steps, on every platform (iOS has no deprecated inputs to warn about, and no
+Sparkle key):
 
 1. Warn if the deprecated `secrets` or `build-secrets` inputs are set.
 2. Check out the app repo with `fetch-depth: 0` (unless `checkout` is false), and copy the
@@ -774,6 +822,32 @@ registration that has the Artifact Signing Certificate Profile Signer role; the 
 Azure credential types are turned off so CI never waits on a login. Signing is retried
 up to 3 times.
 
+### iOS (`release-ios.yml`, `actions/release-ios`)
+
+Runs on `[self-hosted, macos-ephemeral]`, like the Mac job. An iOS app is signed with an
+Apple Distribution certificate and an **ad hoc** profile, so it installs from the
+download page on the devices the profile lists, without the App Store. Its inputs are
+`apps-token`, `ios-certificate-base64`, `ios-certificate-password` and
+`ios-profile-base64`.
+
+Its build steps, in `scripts/ios/build-release.sh`:
+1. Run `command` with `VERSION` and `BUILD`. It doesn't see the signing secrets.
+2. Take the app out of the archive. It has to be built for devices, with the release's
+   version and build, and hold no extensions.
+3. Check the profile: it has to be ad hoc, for this bundle ID, and not expired. The run
+   warns when it has 30 days or less left. Then embed it in the app.
+4. Import the certificate into a keychain of its own, pick the identity the profile
+   names, and sign the frameworks and then the app, with the profile's entitlements
+   except its keychain groups. The keychain is deleted at the end.
+5. Verify the signature, and pack `dist/apps-release/<ipaName>-<version>.ipa`.
+6. Publish with `--ipa`, `--bundle-id`, `--minimum-system-version` from
+   `MinimumOSVersion`, and `--icon` from `builds.ios.icon` when set.
+
+Installed copies stop opening when the profile or the certificate expires, so ship a
+build with a new profile before then. To add a device, register it, make the profile
+again, update `IOS_PROFILE_BASE64` and release a new version. Apple allows 100 iPhones
+and 100 iPads a year.
+
 ## Notes from building it
 
 - Reverse proxies in front of the server need `client_max_body_size 0;` and
@@ -795,4 +869,4 @@ up to 3 times.
 - Artifact Signing signs with a certificate that lasts 3 days, but the timestamp keeps
   every signature valid after it expires. Nothing needs re-signing.
 - Not supported yet: separate x64 and arm64 Windows builds (WinSparkle's
-  `sparkle:os="windows-x64"`), Linux, and withdrawing one platform of a release.
+  `sparkle:os="windows-x64"`), Linux, iOS apps with extensions, and withdrawing one platform of a release.

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { IncomingMessage, OutgoingHttpHeaders, ServerResponse } from 'node:http';
 
 export class HttpError extends Error {
@@ -43,11 +44,13 @@ export function sendNoContent(res: ServerResponse): void {
   res.end();
 }
 
-export function sendHtml(res: ServerResponse, status: number, html: string, headers: OutgoingHttpHeaders = {}): void {
+/** `script` is the only inline script the page may run. */
+export function sendHtml(res: ServerResponse, status: number, html: string, headers: OutgoingHttpHeaders = {}, script = ''): void {
+  const scripts = script ? ` script-src 'sha256-${createHash('sha256').update(script).digest('base64')}';` : '';
   send(res, status, html, {
     'content-type': 'text/html; charset=utf-8',
     'cache-control': 'no-cache',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    'content-security-policy': `default-src 'none'; style-src 'unsafe-inline';${scripts} img-src 'self' data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
     ...headers,
   });
 }

@@ -11,7 +11,7 @@ import { spawnGh } from "./gh.js";
 import { terminalPrompter } from "./prompt.js";
 import { keyringStore } from "./secrets.js";
 
-const ROOT_HELP = `apps: ship auto-updating macOS and Windows apps to an apps remote.
+const ROOT_HELP = `apps: ship auto-updating macOS and Windows apps, and iOS apps, to an apps remote.
 
 Remotes (like git: each app lives on one remote):
   apps remote add <name> <url>     Add a remote, e.g. apps remote add moulik https://apps.moulik.dev
@@ -22,18 +22,19 @@ Remotes (like git: each app lives on one remote):
 
 Setting up an app (run in the app's repo):
   apps create <app> --remote <r> --updater sparkle|electron [--title T] [--kind native|electron]
-              [--platforms mac,windows] [--private]
+              [--platforms mac,windows,ios] [--private]
                                    Register the app and write apps.json (platforms default to mac).
                                    --private keeps it off the app list, and makes its feed link
   apps init [--repo owner/name] [--signing-dir dir] [--apple-issuer-id id] [--key-id id] [--dry-run]
                                    Connect the GitHub repo: environment, secrets, release workflow
 
 Releasing:
-  apps publish --version X.Y.Z[-beta.N] [--platform mac|windows] [--build N] [--notes-file <path>]
+  apps publish --version X.Y.Z[-beta.N] [--platform mac|windows|ios] [--build N] [--notes-file <path>]
                [--minimum-system-version v] [--icon <png>] and the platform's files:
                macOS:   --dmg <path> [--zip <path>] [--blockmap <path>]
                Windows: --installer <path> [--blockmap <path>]
-                                   --platform defaults to windows with --installer, else mac.
+               iOS:     --ipa <path> --bundle-id <id>
+                                   --platform follows --installer or --ipa, else it's mac.
                                    X.Y.Z-beta.N goes to the beta channel, which only beta installs read
   apps icon <icon.png>             Set the icon on the app's download page (--remove to drop it, admin)
   apps status [--expect X.Y.Z] [--platform p] [--channel stable|beta]
@@ -95,6 +96,8 @@ const COMMAND_OPTIONS = {
     dmg: { type: "string" },
     zip: { type: "string" },
     blockmap: { type: "string" },
+    ipa: { type: "string" },
+    "bundle-id": { type: "string" },
     "minimum-system-version": { type: "string" },
     icon: { type: "string" },
   },
@@ -200,6 +203,8 @@ export async function run(argv: string[], deps: Deps): Promise<number> {
           zip: str("zip"),
           blockmap: str("blockmap"),
           installer: str("installer"),
+          ipa: str("ipa"),
+          bundleId: str("bundle-id"),
           minimumSystemVersion: str("minimum-system-version"),
           icon: str("icon"),
         });

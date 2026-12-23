@@ -5,14 +5,14 @@ import path from 'node:path';
 import { authenticate, linkExpired, newLinkKey, newToken, newTokenId, privateAccess, requireAdmin, requireApp, sha256 } from './auth.ts';
 import type { Principal } from './auth.ts';
 import type { Config } from './config.ts';
-import { FEEDS, PLATFORM_NAMES, detectPlatform, feedName, downloadFile, electronLatest, liveReleases, platformReleases, releasePath, sparkleAppcast, withQuery } from './feeds.ts';
+import { FEEDS, MANIFEST, PLATFORM_NAMES, detectPlatform, feedName, downloadFile, installManifest, installUrl, electronLatest, liveReleases, platformReleases, releasePath, sparkleAppcast, withQuery } from './feeds.ts';
 import { serveReleaseFile } from './files.ts';
 import { iconVersion, removeIcon, setIcon } from './icons.ts';
 import { HttpError, badRequest, isObject, notFound, readJson, redirect, send, sendError, sendHtml, sendJson, sendNoContent, splitPath } from './http.ts';
-import { appPage, indexPage } from './pages.ts';
+import { IPAD_SCRIPT, appPage, indexPage } from './pages.ts';
 import { isSparklePublicKey } from './sparkle.ts';
 import { Store, isAppName } from './store.ts';
-import type { AppRecord, LinkRecord, Release } from './store.ts';
+import type { AppRecord, LinkRecord, Platform, Release } from './store.ts';
 import { PLATFORMS, isPlatform } from './store.ts';
 import { UPLOAD_TTL_MS, cleanupUploads, commitUpload, receiveFile, startUpload } from './uploads.ts';
 import { channelOf, compareVersions, isChannel, isVersion } from './versions.ts';
@@ -113,6 +113,14 @@ function preflight(req: IncomingMessage, res: ServerResponse): void {
 /** Default and largest page size of releases.json. */
 export const RELEASES_PAGE = { default: 20, max: 100 };
 
+/** Each platform's feed URL, for the platforms that have a feed. */
+function feedUrls(app: AppRecord, url: (path: string) => string, platforms: readonly Platform[] = PLATFORMS, channel: Channel = 'stable') {
+  return Object.fromEntries(platforms.flatMap((platform) => {
+    const name = feedName(app.updater, platform, channel);
+    return name ? [[platform, url(name)]] : [];
+  }));
+}
+
 /** A release as the public JSON routes show it: a releases.json entry. `query` is a private app's key=…, added to each URL. */
 function publicRelease(config: Config, app: AppRecord, release: Release, query = '') {
   const base = `${config.publicUrl}/${app.name}/`;
@@ -125,6 +133,8 @@ function publicRelease(config: Config, app: AppRecord, release: Release, query =
     minimumSystemVersion: release.platforms.mac?.minimumSystemVersion ?? null,
     notes: release.notes,
     platforms: release.platforms,
+    // Opening this on an iPhone or iPad installs the release.
+    ...(release.platforms.ios ? { installUrl: installUrl(app, release, config.publicUrl, query) } : {}),
     files: release.files.map((file) => ({ name: file.name, platform: file.platform, role: file.role, size: file.size, url: withQuery(base + releasePath(release, file), query) })),
   };
 }
@@ -144,7 +154,7 @@ function publicAppInfo(config: Config, app: AppRecord, releases: Release[], quer
       page: url(''),
       download: url('download'),
       downloads: Object.fromEntries(platforms.map((platform) => [platform, url(`download/${platform}`)])),
-      feeds: Object.fromEntries(platforms.map((platform) => [platform, url(feedName(app.updater, platform))])),
+      feeds: feedUrls(app, url, platforms),
       latest: url('latest.json'),
       releases: url('releases.json'),
     },
@@ -189,8 +199,8 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     const html = appPage(config.remoteName, app, releases, {
       requested: isPlatform(requested) ? requested : null,
       visitor: detectPlatform(req.headers['user-agent']),
-    }, key);
-    return sendHtml(res, 200, html, { vary: 'User-Agent' });
+    }, key, config.publicUrl);
+    return sendHtml(res, 200, html, { vary: 'User-Agent' }, IPAD_SCRIPT);
   }
 
   if (route === 'icon.png') {
@@ -233,6 +243,8 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     // A visitor on a platform the app doesn't ship for sees the page, which says what it does ship for.
     if (visitor && !available.includes(visitor)) return send(res, 302, '', { location: withQuery('./', key), ...headers });
     const platform = visitor ?? available[0]!;
+    // An iPhone can't install a downloaded .ipa. The page has the button that installs it.
+    if (platform === 'ios') return send(res, 302, '', { location: withQuery('./?platform=ios', key), ...headers });
     const latest = platformReleases(releases, platform, channel)[0]!;
     return send(res, 302, '', { location: withQuery(releasePath(latest, downloadFile(latest, platform)!), key), ...headers });
   }
@@ -258,7 +270,7 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     const channel = requestedChannel(query);
     const requested = query.get('platform');
     if (requested !== null) {
-      if (!isPlatform(requested)) throw badRequest('invalid_platform', 'platform must be mac or windows');
+      if (!isPlatform(requested)) throw badRequest('invalid_platform', 'platform must be mac, windows or ios');
       const latest = platformReleases(releases, requested, channel)[0];
       if (!latest) throw notFound(`${app.title} has no ${PLATFORM_NAMES[requested]} release yet`);
       return sendJson(res, 200, publicRelease(config, app, latest, key), noCache);
@@ -292,6 +304,14 @@ async function publicApp(config: Config, store: Store, req: IncomingMessage, res
     return sendJson(res, 200, publicRelease(config, app, release, key), noCache);
   }
 
+  if (rest.length === 3 && rest[0] === 'releases' && rest[2] === MANIFEST) {
+    const release = liveReleases(releases, 'beta').find((candidate) => candidate.version === rest[1]);
+    const icon = app.icon ? withQuery(`${config.publicUrl}/${app.name}/icon.png?v=${iconVersion(app)}`, key) : null;
+    const manifest = release && installManifest(app, release, config.publicUrl, icon, key);
+    if (!manifest) throw notFound();
+    return send(res, 200, manifest, { 'content-type': 'text/xml; charset=utf-8', ...noCache });
+  }
+
   if (rest.length === 3 && rest[0] === 'releases') {
     const release = releases.find((candidate) => candidate.version === rest[1]);
     const file = release?.files.find((candidate) => candidate.name === rest[2]);
@@ -314,7 +334,7 @@ function appView(config: Config, app: AppRecord) {
       download: `${base}download`,
       // The macOS feed, for readers from before Windows support.
       feed: base + feedName(app.updater, 'mac'),
-      feeds: Object.fromEntries(PLATFORMS.map((platform) => [platform, base + feedName(app.updater, platform)])),
+      feeds: feedUrls(app, (path) => base + path),
       updateBase: base,
       ...(app.icon ? { icon: `${base}icon.png?v=${iconVersion(app)}` } : {}),
     },
@@ -565,8 +585,8 @@ async function createLink(config: Config, store: Store, app: AppRecord, body: un
       page: url(''),
       download: url('download'),
       downloads: Object.fromEntries(PLATFORMS.map((platform) => [platform, url(`download/${platform}`)])),
-      feeds: Object.fromEntries(PLATFORMS.map((platform) => [platform, url(feedName(app.updater, platform))])),
-      betaFeeds: Object.fromEntries(PLATFORMS.map((platform) => [platform, url(feedName(app.updater, platform, 'beta'))])),
+      feeds: feedUrls(app, url),
+      betaFeeds: feedUrls(app, url, PLATFORMS, 'beta'),
     },
   };
 }

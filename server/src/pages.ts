@@ -1,4 +1,4 @@
-import { downloadFile, platformDate, platformNotes, platformReleases, withQuery } from './feeds.ts';
+import { downloadFile, installUrl, platformDate, platformNotes, platformReleases, withQuery } from './feeds.ts';
 import { iconVersion } from './icons.ts';
 import { escapeHtml, markdownToHtml } from './markdown.ts';
 import type { AppRecord, Platform, Release } from './store.ts';
@@ -30,6 +30,9 @@ h2{margin:0;font-size:17px;line-height:22px;font-weight:600}
 .button{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:44px;padding:0 22px 0 20px;border-radius:10px;background:var(--accent);color:#fff;font-weight:600;white-space:nowrap}
 .button:hover{filter:brightness(1.08)}
 .button svg{flex-shrink:0}
+[hidden]{display:none!important}
+.get:has(>.open:not([hidden])){flex-direction:column;align-items:flex-start;gap:6px}
+.open{font-weight:600}
 .req{font-size:13px;line-height:18px;color:var(--secondary)}
 .side{display:flex;flex-direction:column;gap:2px}
 .also{font-size:13px;line-height:18px;font-weight:500}
@@ -124,8 +127,22 @@ export function formatWindows(version: string): string {
   return build ? `Windows ${base} build ${build}` : `Windows ${base}`;
 }
 
-const BUTTON_LABELS: Record<Platform, string> = { mac: 'Download for Mac', windows: 'Download for Windows' };
-const ALSO_LABELS: Record<Platform, string> = { mac: 'Also for Mac', windows: 'Also for Windows' };
+/** What a release needs, such as "macOS 14 or later". */
+function formatSystem(platform: Platform, version: string): string {
+  if (platform === 'mac') return formatMacOS(version);
+  return platform === 'windows' ? formatWindows(version) : `iOS ${version.replace(/(\.0)+$/, '')}`;
+}
+
+/**
+ * Safari on an iPad says it's a Mac, so only the page itself can tell: a Mac has
+ * no touch screen. It moves an iPad from the Mac page to the iOS one, and shows
+ * the install button there. The text never changes, since the response's
+ * content-security-policy names its hash.
+ */
+export const IPAD_SCRIPT = "if(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1){const ios=document.querySelector('[data-ios]');if(ios)location.replace(ios.dataset.ios);const install=document.getElementById('install');if(install){install.hidden=false;document.getElementById('open').hidden=true}}";
+
+const BUTTON_LABELS: Record<Platform, string> = { mac: 'Download for Mac', windows: 'Download for Windows', ios: 'Install' };
+const ALSO_LABELS: Record<Platform, string> = { mac: 'Also for Mac', windows: 'Also for Windows', ios: 'Also for iPhone and iPad' };
 
 /** The app's icon, or a tile with its initial. `base` is the path from the page to the app's folder. */
 function appIcon(app: AppRecord, base: string, query = ''): string {
@@ -170,6 +187,7 @@ export function appPage(
   releases: Release[],
   choice: { requested: Platform | null; visitor: Platform | null } = { requested: null, visitor: null },
   query = '',
+  publicUrl = '',
 ): string {
   const href = (url: string) => escapeHtml(withQuery(url, query));
   const title = `<h1>${escapeHtml(app.title)}</h1>`;
@@ -183,16 +201,28 @@ export function appPage(
   const latest = live[0]!;
   const file = downloadFile(latest, platform);
   const minimum = latest.platforms[platform]?.minimumSystemVersion;
-  const system = minimum ? `${platform === 'mac' ? formatMacOS(minimum) : formatWindows(minimum)} or later` : '';
-  const requirements = [file ? formatSize(file.size) : '', system].filter(Boolean).map(escapeHtml).join(' · ');
-  const other = PLATFORMS.find((candidate) => candidate !== platform && platformReleases(releases, candidate).length > 0);
+  const system = minimum ? `${formatSystem(platform, minimum)} or later` : '';
+  const requirements = [file ? formatSize(file.size) : '', system, platform === 'ios' ? 'Registered devices only' : ''].filter(Boolean).map(escapeHtml).join(' · ');
+  const others = PLATFORMS.filter((candidate) => candidate !== platform && platformReleases(releases, candidate).length > 0);
 
   let body = `<header class="app">${appIcon(app, '', query)}<div class="info">${title}<p class="meta">Version ${escapeHtml(latest.version)} · ${formatDate(platformDate(latest, platform))}</p></div>`;
-  body += `<div class="get"><a class="button" href="${href(`download/${platform}`)}">${DOWNLOAD_ICON}${BUTTON_LABELS[platform]}</a>`;
+  // Only an iPhone or iPad can open an install link. Anything else is told where to go.
+  const onDevice = choice.visitor === 'ios';
+  if (platform === 'ios') {
+    body += `<div class="get"><a class="button" id="install"${onDevice ? '' : ' hidden'} href="${escapeHtml(installUrl(app, latest, publicUrl, query))}">${DOWNLOAD_ICON}${BUTTON_LABELS.ios}</a>`;
+    if (!onDevice) body += '<span class="open" id="open">Open this page on your iPhone or iPad</span>';
+  } else {
+    body += `<div class="get"><a class="button" href="${href(`download/${platform}`)}">${DOWNLOAD_ICON}${BUTTON_LABELS[platform]}</a>`;
+  }
   const side = (requirements ? `<span class="req">${requirements}</span>` : '')
-    + (other ? `<a class="also" href="${href(`?platform=${other}`)}">${ALSO_LABELS[other]}</a>` : '');
+    + others.map((other) => `<a class="also" href="${href(`?platform=${other}`)}">${ALSO_LABELS[other]}</a>`).join('');
   if (side) body += `<span class="side">${side}</span>`;
   body += '</div></header>';
+  if (platform === 'ios' && !onDevice) {
+    body += `<script>${IPAD_SCRIPT}</script>`;
+  } else if (platform === 'mac' && !choice.requested && others.includes('ios')) {
+    body += `<span hidden data-ios="${href('?platform=ios')}"></span><script>${IPAD_SCRIPT}</script>`;
+  }
 
   const notes = platformNotes(latest, platform);
   if (notes.trim()) {
@@ -204,7 +234,8 @@ export function appPage(
       .map((release) => {
         const olderFile = downloadFile(release, platform);
         const version = escapeHtml(release.version);
-        const link = olderFile ? `<a href="${href(`releases/${release.version}/${encodeURIComponent(olderFile.name)}`)}">${version}</a>` : `<span>${version}</span>`;
+        const url = platform === 'ios' && onDevice ? escapeHtml(installUrl(app, release, publicUrl, query)) : olderFile ? href(`releases/${release.version}/${encodeURIComponent(olderFile.name)}`) : '';
+        const link = olderFile ? `<a href="${url}">${version}</a>` : `<span>${version}</span>`;
         return `<li>${link}<span>${formatDate(platformDate(release, platform))}</span><span class="size">${olderFile ? formatSize(olderFile.size) : ''}</span></li>`;
       })
       .join('')}</ul></section>`;

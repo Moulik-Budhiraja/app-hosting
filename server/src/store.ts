@@ -5,13 +5,13 @@ import { HttpError } from './http.ts';
 import { compareVersions, isVersion } from './versions.ts';
 
 export type Updater = 'sparkle' | 'electron';
-export type Platform = 'mac' | 'windows';
-export type Role = 'dmg' | 'zip' | 'blockmap' | 'installer';
+export type Platform = 'mac' | 'windows' | 'ios';
+export type Role = 'dmg' | 'zip' | 'blockmap' | 'installer' | 'ipa';
 
-export const PLATFORMS: readonly Platform[] = ['mac', 'windows'];
+export const PLATFORMS: readonly Platform[] = ['mac', 'windows', 'ios'];
 
 export function isPlatform(value: unknown): value is Platform {
-  return value === 'mac' || value === 'windows';
+  return PLATFORMS.includes(value as Platform);
 }
 
 export interface AppIcon {
@@ -46,6 +46,8 @@ export interface ReleaseFile {
 export interface PlatformInfo {
   publishedAt: string;
   minimumSystemVersion?: string;
+  /** iOS only: the app's bundle ID, which its install manifest has to name. */
+  bundleIdentifier?: string;
   /** This platform's notes, when it was published with other notes than the release already had. */
   notes?: string;
 }

@@ -1,0 +1,142 @@
+import assert from 'node:assert/strict';
+import { createHash, randomBytes } from 'node:crypto';
+import { after, before, describe, test } from 'node:test';
+import { PUBLIC_URL, api, publish, sparkleKeys, startServer } from './helpers.ts';
+import type { Harness } from './helpers.ts';
+
+const json = async (res: Response) => (await res.json()) as any;
+const IPHONE_UA = 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1';
+const MAC_UA = 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15';
+
+/** The manifest URL inside an itms-services link found in a page or in JSON. */
+function manifestUrl(link: string): string {
+  const url = new URL(link.replaceAll('&amp;', '&'));
+  assert.equal(url.protocol, 'itms-services:');
+  assert.equal(url.searchParams.get('action'), 'download-manifest');
+  return url.searchParams.get('url')!;
+}
+
+describe('iOS releases', () => {
+  let h: Harness;
+  const keys = sparkleKeys();
+  const page = async (path: string, ua: string) => (await fetch(`${h.base}${path}`, { headers: { 'user-agent': ua } })).text();
+  const mac = (app: string, version: string) => {
+    const data = randomBytes(300);
+    return publish(h, app, { version, edSignature: keys.sign(data) }, [{ name: `App-${version}.dmg`, role: 'dmg', data }]);
+  };
+  const ios = (app: string, version: string, extra: Record<string, unknown> = {}, name = `App-${version}.ipa`, data = randomBytes(400)) =>
+    publish(h, app, { version, platform: 'ios', bundleIdentifier: 'dev.example.App', minimumSystemVersion: '18.0', ...extra }, [{ name, role: 'ipa', data }]);
+
+  before(async () => {
+    h = await startServer();
+    for (const [name, extra] of [['both', {}], ['secret', { private: true }], ['phone', {}], ['maconly', {}]] as const) {
+      const res = await api(h, 'POST', '/api/apps', { name, title: `R&D ${name}`, updater: 'sparkle', sparklePublicKey: keys.publicKey, ...extra });
+      assert.equal(res.status, 201);
+    }
+    assert.equal((await mac('both', '1.0.0')).status, 201);
+    assert.equal((await mac('maconly', '1.0.0')).status, 201);
+  });
+  after(async () => {
+    await h.close();
+  });
+
+  test('checks what an iOS upload holds', async () => {
+    const code = async (res: Response) => [res.status, (await json(res)).error.code];
+    assert.deepEqual(await code(await ios('phone', '1.0.0', { bundleIdentifier: undefined })), [400, 'invalid_bundle_identifier']);
+    assert.deepEqual(await code(await ios('phone', '1.0.0', { bundleIdentifier: 'a<b>.c' })), [400, 'invalid_bundle_identifier']);
+    assert.deepEqual(await code(await ios('phone', '1.0.0', { edSignature: keys.sign(Buffer.from('x')) })), [400, 'invalid_signature']);
+    assert.deepEqual(await code(await ios('phone', '1.0.0', {}, 'App.zip')), [400, 'invalid_files']);
+    const data = randomBytes(10);
+    assert.deepEqual(await code(await publish(h, 'phone', { version: '1.0.0', edSignature: keys.sign(data), bundleIdentifier: 'a.b' }, [{ name: 'a.dmg', role: 'dmg', data }])), [400, 'invalid_bundle_identifier']);
+  });
+
+  test('joins the Mac release, with no Sparkle signature and no feed entry', async () => {
+    const ipa = randomBytes(500);
+    const res = await ios('both', '1.0.0', {}, 'App-1.0.0.ipa', ipa);
+    assert.equal(res.status, 201, await res.clone().text());
+    const release = await json(res);
+    assert.deepEqual(Object.keys(release.platforms), ['mac', 'ios']);
+    assert.equal(release.platforms.ios.bundleIdentifier, 'dev.example.App');
+    assert.equal((await ios('both', '1.0.0')).status, 409);
+
+    assert.ok(!(await (await fetch(`${h.base}/both/appcast.xml`)).text()).includes('.ipa'));
+    const info = await json(await fetch(`${h.base}/both/app.json`));
+    assert.deepEqual(info.platforms, ['mac', 'ios']);
+    assert.deepEqual(Object.keys(info.urls.feeds), ['mac']);
+
+    const latest = await json(await fetch(`${h.base}/both/latest.json?platform=ios`));
+    assert.equal(latest.version, '1.0.0');
+    assert.equal(manifestUrl(latest.installUrl), `${PUBLIC_URL}/both/releases/1.0.0/manifest.plist`);
+    const file = await fetch(`${h.base}/both/download/ios`);
+    assert.deepEqual(Buffer.from(await file.arrayBuffer()), ipa);
+  });
+
+  test('serves the manifest iOS installs from', async () => {
+    const res = await fetch(`${h.base}/both/releases/1.0.0/manifest.plist`);
+    assert.equal(res.status, 200);
+    assert.match(res.headers.get('content-type') ?? '', /xml/);
+    const xml = await res.text();
+    assert.ok(xml.includes(`<string>${PUBLIC_URL}/both/releases/1.0.0/App-1.0.0.ipa</string>`));
+    assert.ok(xml.includes('<key>bundle-identifier</key><string>dev.example.App</string>'));
+    assert.ok(xml.includes('<key>bundle-version</key><string>1.0.0</string>'));
+    assert.ok(xml.includes('<string>R&amp;D both</string>'));
+    assert.equal((await fetch(`${h.base}/maconly/releases/1.0.0/manifest.plist`)).status, 404);
+    assert.equal((await fetch(`${h.base}/both/releases/9.0.0/manifest.plist`)).status, 404);
+
+    await api(h, 'POST', '/api/apps/both/releases/1.0.0/withdraw');
+    assert.equal((await fetch(`${h.base}/both/releases/1.0.0/manifest.plist`)).status, 404);
+    await api(h, 'POST', '/api/apps/both/releases/1.0.0/restore');
+  });
+
+  test('the page installs on an iPhone, and says where to go anywhere else', async () => {
+    const phone = await page('/both/', IPHONE_UA);
+    const button = /<a class="button" id="install" href="([^"]+)">/.exec(phone);
+    assert.ok(button, phone);
+    assert.equal(manifestUrl(button[1]!), `${PUBLIC_URL}/both/releases/1.0.0/manifest.plist`);
+    assert.ok(phone.includes('iOS 18 or later'));
+    assert.ok(phone.includes('Also for Mac'));
+    assert.ok(!phone.includes('Open this page on'));
+
+    const onMac = await page('/both/', MAC_UA);
+    assert.ok(onMac.includes('Download for Mac'));
+    assert.ok(onMac.includes('Also for iPhone and iPad'));
+    const asked = await page('/both/?platform=ios', MAC_UA);
+    assert.match(asked, /id="install" hidden/);
+    assert.ok(asked.includes('Open this page on your iPhone or iPad'));
+
+    const res = await fetch(`${h.base}/both/download`, { headers: { 'user-agent': IPHONE_UA }, redirect: 'manual' });
+    assert.equal(res.headers.get('location'), './?platform=ios');
+    assert.ok(!(await page('/maconly/', MAC_UA)).includes('<script'));
+  });
+
+  test("the page's script is the one its security policy allows", async () => {
+    for (const path of ['/both/', '/both/?platform=ios']) {
+      const res = await fetch(`${h.base}${path}`, { headers: { 'user-agent': MAC_UA } });
+      const script = /<script>(.*?)<\/script>/s.exec(await res.text())![1]!;
+      const hash = createHash('sha256').update(script).digest('base64');
+      assert.ok(res.headers.get('content-security-policy')!.includes(`script-src 'sha256-${hash}'`));
+    }
+  });
+
+  test('a private app carries its key all the way to the file', async () => {
+    assert.equal((await mac('secret', '1.0.0')).status, 201);
+    assert.equal((await ios('secret', '1.0.0')).status, 201);
+    const { key } = await json(await api(h, 'POST', '/api/apps/secret/links', { label: 'x' }));
+    assert.equal((await fetch(`${h.base}/secret/releases/1.0.0/manifest.plist`)).status, 404);
+
+    const html = await page(`/secret/?key=${key}`, IPHONE_UA);
+    const manifest = manifestUrl(/id="install" href="([^"]+)"/.exec(html)![1]!);
+    assert.equal(manifest, `${PUBLIC_URL}/secret/releases/1.0.0/manifest.plist?key=${key}`);
+    const xml = await (await fetch(manifest.replace(PUBLIC_URL, h.base))).text();
+    const ipa = /<string>(https[^<]+\.ipa[^<]*)<\/string>/.exec(xml)![1]!;
+    assert.equal((await fetch(ipa.replace(PUBLIC_URL, h.base))).status, 200);
+  });
+
+  test('an app can ship for iOS only', async () => {
+    assert.equal((await ios('phone', '1.0.0')).status, 201);
+    assert.equal((await ios('phone', '1.1.0')).status, 201);
+    const phone = await page('/phone/', IPHONE_UA);
+    assert.equal(phone.match(/itms-services:/g)!.length, 2, 'the latest version and the earlier one');
+    assert.ok((await page('/phone/', MAC_UA)).includes('Open this page on your iPhone or iPad'));
+  });
+});

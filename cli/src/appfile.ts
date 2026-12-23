@@ -8,15 +8,18 @@ export const APP_NAME = /^[a-z0-9][a-z0-9-]{1,39}$/;
 export const RESERVED_APP_NAMES = new Set(["api", "healthz", "assets", "download"]);
 
 export type Updater = "sparkle" | "electron";
-export type Platform = "mac" | "windows";
-export const PLATFORMS: readonly Platform[] = ["mac", "windows"];
-export const PLATFORM_NAMES: Record<Platform, string> = { mac: "macOS", windows: "Windows" };
+export type Platform = "mac" | "windows" | "ios";
+export const PLATFORMS: readonly Platform[] = ["mac", "windows", "ios"];
+export const PLATFORM_NAMES: Record<Platform, string> = { mac: "macOS", windows: "Windows", ios: "iOS" };
 
-/** Minimum system versions, as the server checks them: 13.0 on macOS, 10.0 or 10.0.17763 on Windows. */
+/** Minimum system versions, as the server checks them: 13.0 on macOS, 10.0 or 10.0.17763 on Windows, 18.0 on iOS. */
 export const MINIMUM_SYSTEM: Record<Platform, RegExp> = {
   mac: /^\d{1,2}(\.\d{1,2}){0,2}$/,
   windows: /^\d{1,2}(\.\d{1,5}){0,2}$/,
+  ios: /^\d{1,2}(\.\d{1,2}){0,2}$/,
 };
+
+export const MINIMUM_SYSTEM_EXAMPLE: Record<Platform, string> = { mac: "13.0", windows: "10.0 or 10.0.17763", ios: "18.0" };
 
 export interface NativeBuild {
   kind: "native";
@@ -55,9 +58,19 @@ export interface WindowsElectronBuild {
 
 export type WindowsBuild = WindowsNativeBuild | WindowsElectronBuild;
 
+/** An iPhone and iPad app, whichever updater the desktop app has. The command leaves an unsigned archive. */
+export interface IosBuild {
+  kind: "native";
+  command: string;
+  archive: string;
+  ipaName: string;
+  icon?: string;
+}
+
 export interface Builds {
   mac?: MacBuild;
   windows?: WindowsBuild;
+  ios?: IosBuild;
 }
 
 export interface AppFile {
@@ -79,7 +92,7 @@ export function tagPrefixes(file: Pick<AppFile, "tagPrefix">): string[] {
 export const APP_FILE = "apps.json";
 
 export function isPlatform(value: unknown): value is Platform {
-  return value === "mac" || value === "windows";
+  return PLATFORMS.includes(value as Platform);
 }
 
 /** The platforms apps.json builds, in a fixed order. */
@@ -87,8 +100,12 @@ export function platformsOf(file: Pick<AppFile, "builds">): Platform[] {
   return PLATFORMS.filter((platform) => file.builds[platform] !== undefined);
 }
 
-/** The feed each updater reads on each platform and channel, relative to /<app>/. */
+/**
+ * The feed each updater reads on each platform and channel, relative to /<app>/.
+ * iOS has no updater, so its apps look at latest.json.
+ */
 export function feedName(updater: Updater, platform: Platform, channel: Channel = "stable"): string {
+  if (platform === "ios") return `latest.json?platform=ios${channel === "beta" ? "&channel=beta" : ""}`;
   if (updater === "sparkle") {
     const name = platform === "mac" ? "appcast" : "appcast-windows";
     return channel === "beta" ? `${name}-beta.xml` : `${name}.xml`;
@@ -204,6 +221,16 @@ function parseWindowsBuild(build: Record<string, unknown>, updater: Updater, fie
   return { kind: "electron", command, installer, ...(blockmap ? { blockmap } : {}), ...extras };
 }
 
+function parseIosBuild(build: Record<string, unknown>, field: string): IosBuild {
+  if (build.kind !== "native") throw bad(`${field}.kind must be "native".`);
+  const archive = repoPath(build.archive, `${field}.archive`);
+  if (!archive.endsWith(".xcarchive")) throw bad(`${field}.archive must be the path of an .xcarchive.`);
+  const ipaName = optionalText(build.ipaName, `${field}.ipaName`) ?? baseName(archive).replace(/\.xcarchive$/, "").replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9_-][A-Za-z0-9._-]*$/.test(ipaName)) throw bad(`${field}.ipaName may only contain letters, digits, dots, dashes and underscores.`);
+  const icon = optionalRepoPath(build.icon, `${field}.icon`);
+  return { kind: "native", command: text(build.command, `${field}.command`), archive, ipaName, ...(icon ? { icon } : {}) };
+}
+
 function isObject(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -266,11 +293,11 @@ export function validateAppFile(raw: unknown): AppFile {
     if (!isObject(value.build)) throw bad("build must be an object.");
     builds.mac = parseMacBuild(value.build, updater, "build");
   } else {
-    if (!isObject(value.builds)) throw bad('builds is required, with a "mac" or "windows" build.');
+    if (!isObject(value.builds)) throw bad('builds is required, with a "mac", "windows" or "ios" build.');
     for (const key of Object.keys(value.builds)) {
-      if (!isPlatform(key)) throw bad(`builds.${key} isn't a platform. Use "mac" or "windows".`);
+      if (!isPlatform(key)) throw bad(`builds.${key} isn't a platform. Use "mac", "windows" or "ios".`);
     }
-    const { mac, windows } = value.builds;
+    const { mac, windows, ios } = value.builds;
     if (mac !== undefined && mac !== null) {
       if (!isObject(mac)) throw bad("builds.mac must be an object.");
       builds.mac = parseMacBuild(mac, updater, "builds.mac");
@@ -279,7 +306,11 @@ export function validateAppFile(raw: unknown): AppFile {
       if (!isObject(windows)) throw bad("builds.windows must be an object.");
       builds.windows = parseWindowsBuild(windows, updater, "builds.windows");
     }
-    if (!builds.mac && !builds.windows) throw bad('builds needs a "mac" or "windows" build.');
+    if (ios !== undefined && ios !== null) {
+      if (!isObject(ios)) throw bad("builds.ios must be an object.");
+      builds.ios = parseIosBuild(ios, "builds.ios");
+    }
+    if (!builds.mac && !builds.windows && !builds.ios) throw bad('builds needs a "mac", "windows" or "ios" build.');
   }
 
   return { app, remote: { name: remoteName, url }, updater, tagPrefix, ...(releaseBranches ? { releaseBranches } : {}), builds };
@@ -336,10 +367,13 @@ export function titleFromName(name: string): string {
 export function defaultBuildSection(name: string, title: string, kind: "native" | "electron", platform: "mac"): MacBuild;
 export function defaultBuildSection(name: string, title: string, kind: "native" | "electron", platform: "windows"): WindowsBuild;
 export function defaultBuildSection(name: string, title: string, kind: "native" | "electron"): MacBuild;
-export function defaultBuildSection(name: string, title: string, kind: "native" | "electron", platform?: Platform): MacBuild | WindowsBuild;
-export function defaultBuildSection(name: string, title: string, kind: "native" | "electron", platform: Platform = "mac"): MacBuild | WindowsBuild {
+export function defaultBuildSection(name: string, title: string, kind: "native" | "electron", platform?: Platform): MacBuild | WindowsBuild | IosBuild;
+export function defaultBuildSection(name: string, title: string, kind: "native" | "electron", platform: Platform = "mac"): MacBuild | WindowsBuild | IosBuild {
   const compact = title.replace(/[^A-Za-z0-9]+/g, "") || name;
   const dashed = title.replace(/[^A-Za-z0-9]+/g, "-").replace(/^-|-$/g, "") || name;
+  if (platform === "ios") {
+    return { kind: "native", command: "./scripts/build-ios.sh", archive: `build/${compact}-iOS.xcarchive`, ipaName: compact };
+  }
   if (platform === "windows") {
     if (kind === "native") return { kind, command: "./scripts/build.ps1", installer: `build/${compact}-Setup-{version}.exe` };
     return {

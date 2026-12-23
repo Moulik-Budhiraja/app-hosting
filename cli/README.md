@@ -1,6 +1,6 @@
 # apps CLI
 
-`apps` publishes auto-updating Mac apps to an apps **remote**: a server that hosts each
+`apps` publishes auto-updating Mac and Windows apps, and iOS apps, to an apps **remote**: a server that hosts each
 app's update feed, downloads and download page. It works like git remotes. The CLI can
 be logged in to several remotes, such as `moulik` (apps.moulik.dev) and `proletic`
 (apps.proletic.co), and each app lives on exactly one of them. See `../DESIGN.md` for
@@ -45,7 +45,8 @@ generates the update-signing key: the private key stays in the keychain (service
 - creates the `production` environment, deployable only from release tags
 - creates a publish token for the app
 - sets the Apple signing secrets (from `~/.config/predictor-release`, or `--signing-dir`)
-  and the Sparkle key
+  and the Sparkle key. With an iOS build it also takes `ios-distribution.p12`,
+  `ios-distribution-password` and `<app>.mobileprovision` from there
 - writes `.github/workflows/release.yml`
 
 It asks once for the App Store Connect issuer ID and saves it to
@@ -61,6 +62,7 @@ CI runs this. You can run it by hand too:
 ```sh
 apps publish --version 1.2.0 --dmg dist/ScreenDraw-1.2.0.dmg --notes-file NOTES.md
 apps publish --version 0.5.0 --dmg dist/App.dmg --zip dist/App-0.5.0-mac.zip --blockmap dist/App-0.5.0-mac.zip.blockmap
+apps publish --version 1.2.0 --ipa dist/ScreenDraw-1.2.0.ipa --bundle-id dev.moulik.ScreenDraw
 ```
 
 A version like `1.2.0-beta.1` publishes a beta, which only the beta feeds offer.

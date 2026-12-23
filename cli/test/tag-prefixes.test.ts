@@ -46,6 +46,23 @@ test("read-config gives the first prefix and every prefix, longest first", () =>
   }
 });
 
+test("read-config reads builds.ios", () => {
+  const read = (ios: Record<string, unknown>) => {
+    const path = join(dir, `ios-${Math.random().toString(36).slice(2)}.json`);
+    writeFileSync(path, JSON.stringify({ ...appFile, builds: { ios } }));
+    const r = spawnSync(process.execPath, [script("read-config.mjs"), path, "ios"], { encoding: "utf8" });
+    return { code: r.status, lines: r.stdout.split("\n"), stderr: r.stderr };
+  };
+  const ios = { kind: "native", command: "./build-ios.sh", archive: "build/A.xcarchive", ipaName: "Draw" };
+  const good = read(ios);
+  assert.equal(good.code, 0, good.stderr);
+  for (const line of ["archive=build/A.xcarchive", "ipa_name=Draw", "icon="]) assert.ok(good.lines.includes(line), line);
+  assert.match(read({ ...ios, kind: "electron" }).stderr, /kind must be "native"/);
+  assert.match(read({ ...ios, archive: "build/A.app" }).stderr, /built \.xcarchive/);
+  assert.notEqual(read({ ...ios, archive: "../A.xcarchive" }).code, 0);
+  assert.match(read({ ...ios, ipaName: "a b" }).stderr, /ipaName/);
+});
+
 test("check-tag with one prefix works as before", () => {
   assert.deepEqual(checkTag("v1.2.3", "v"), { code: 0, stdout: "version=1.2.3\nbuild=100200300\nprefix=v\n", stderr: "" });
   assert.equal(checkTag("v1.2.3").stdout, "version=1.2.3\nbuild=100200300\nprefix=v\n");
