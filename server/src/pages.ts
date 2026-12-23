@@ -221,9 +221,8 @@ export function appPage(
     + others.map((other) => `<a class="also" href="${pageOf(other)}">${ALSO_LABELS[other]}</a>`).join('');
   if (side) body += `<span class="side">${side}</span>`;
   body += '</div></header>';
-  if (platform === 'ios' && !onDevice) {
-    body += `<script>${IPAD_SCRIPT}</script>`;
-  } else if (platform === 'mac' && !choice.requested && others.includes('ios')) {
+  // This one runs before the rest of the page shows, since an iPad is about to leave it.
+  if (platform === 'mac' && !choice.requested && others.includes('ios')) {
     body += `<span hidden data-ios="${pageOf('ios')}"></span><script>${IPAD_SCRIPT}</script>`;
   }
 
@@ -244,5 +243,7 @@ export function appPage(
       })
       .join('')}</ul></section>`;
   }
+  // Last, because it changes the links above and only finds what's already on the page.
+  if (platform === 'ios' && !onDevice) body += `<script>${IPAD_SCRIPT}</script>`;
   return page(`Download ${app.title}`, body);
 }

@@ -122,6 +122,9 @@ describe('iOS releases', () => {
     const pad = await page('/early/?platform=ios', MAC_UA);
     assert.deepEqual([installs(pad, 'href'), installs(pad, 'data-install')], [['1.1.0'], ['1.0.0']]);
     assert.ok(pad.includes('href="releases/1.0.0/App-1.0.0.ipa"'));
+    // It can only change links that come before it.
+    assert.ok(pad.indexOf('<script>') > pad.lastIndexOf('data-install='));
+    assert.ok(pad.indexOf('<script>') > pad.indexOf('id="open"'));
     // Other platforms' pages never show a beta.
     assert.equal((await mac('both', '3.0.0-beta.1')).status, 201);
     assert.ok(!(await page('/both/?platform=mac&channel=beta', MAC_UA)).includes('3.0.0-beta.1'));
