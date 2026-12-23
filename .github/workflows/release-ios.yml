@@ -48,6 +48,8 @@ on:
         required: false
       IOS_PROFILE_BASE64:
         required: false
+      IOS_EXTENSION_PROFILES_BASE64:
+        required: false
       APPS_TOKEN:
         required: false
 
@@ -108,5 +110,6 @@ jobs:
           ios-certificate-base64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
           ios-certificate-password: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
           ios-profile-base64: ${{ secrets.IOS_PROFILE_BASE64 }}
+          ios-extension-profiles-base64: ${{ secrets.IOS_EXTENSION_PROFILES_BASE64 }}
           build-env: ${{ steps.build-env.outputs.build_env }}
           notes-file: ${{ inputs.notes-file }}

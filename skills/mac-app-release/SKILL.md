@@ -228,12 +228,15 @@ so it installs only on devices registered on the Apple team, without the App Sto
    The command leaves an unsigned archive:
    `xcodebuild archive -scheme MyAppiOS -destination 'generic/platform=iOS' -archivePath build/MyApp-iOS MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD" CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY=`.
    An app with capabilities (push, iCloud) also sets `"entitlements"` to its
-   `.entitlements` file. Apps with extensions (widgets, share sheets) aren't supported yet.
+   `.entitlements` file. Extensions (widgets, share sheets) need the app's version and
+   build number, and a bundle ID that starts with the app's.
 2. **Signing.** Make an Ad Hoc profile for the bundle ID at developer.apple.com, with the
    Apple Distribution certificate and the devices that should get the app. Ask the user
    which devices to include. Put `ios-distribution.p12`, `ios-distribution-password` and
-   `<app>.mobileprovision` in `~/.config/predictor-release`. `apps init` turns them into
-   the `IOS_*` secrets.
+   `<app>.mobileprovision` in `~/.config/predictor-release`. An extension needs an Ad Hoc
+   profile for its own bundle ID, with the same certificate and devices, in
+   `<app>.<extension>.mobileprovision` there. `apps init` turns them into the `IOS_*`
+   secrets.
 3. **Workflow.** Add a job that calls `release-ios.yml`, or `actions/release-ios` in a
    repo owned by someone else. `apps init` writes it when `release.yml` doesn't exist yet.
 4. **Install.** On the iPhone or iPad, open `<remote>/<app>/` and tap Install. A private
@@ -243,8 +246,8 @@ so it installs only on devices registered on the Apple team, without the App Sto
    compares `version` with its own, and opens `installUrl` when the user agrees. iOS then
    asks for confirmation and replaces the app.
 
-To add a device, register it, make the profile again with it, update
-`IOS_PROFILE_BASE64`, and release a new version. The installed app stops opening when the
+To add a device, register it, make the profile (and each extension's) again with it,
+update `IOS_PROFILE_BASE64` and `IOS_EXTENSION_PROFILES_BASE64`, and release a new version. The installed app stops opening when the
 profile expires, so ship a build with a new one first. The job warns when 30 days or less
 are left.
 

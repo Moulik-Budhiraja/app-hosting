@@ -160,6 +160,7 @@ test("iOS in feeds, platforms and the release workflow template", () => {
   const action = workflowTemplate("v", ["ios"], "action", "sparkle");
   assert.match(action, /  ios:\n    runs-on: \[self-hosted, macos-ephemeral\]\n    environment: production\n/);
   assert.match(action, /ios-profile-base64: \$\{\{ secrets\.IOS_PROFILE_BASE64 \}\}\n/);
+  assert.match(action, /ios-extension-profiles-base64: \$\{\{ secrets\.IOS_EXTENSION_PROFILES_BASE64 \}\}\n/);
   assert.doesNotMatch(action, /sparkle-private-key|apple-/);
 });
 

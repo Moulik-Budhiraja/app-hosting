@@ -326,8 +326,19 @@ test("init with an iOS build sets the certificate and the app's own profile", as
     assert.equal(secrets.IOS_CERTIFICATE_BASE64, Buffer.from([5, 6]).toString("base64"));
     assert.equal(secrets.IOS_CERTIFICATE_PASSWORD, "swordfish");
     assert.equal(secrets.IOS_PROFILE_BASE64, Buffer.from([7, 8]).toString("base64"));
+    assert.equal(secrets.IOS_EXTENSION_PROFILES_BASE64, undefined);
     assert.equal(secrets.APPLE_CERTIFICATE_BASE64, undefined);
     assert.match(await readFile(join(h.dir, ".github/workflows/release.yml"), "utf8"), /release-ios\.yml@main/);
+
+    // Its extensions' profiles go in one secret, and another app's stay out.
+    await writeFile(join(signing, `${name}.widget.mobileprovision`), Buffer.from([10]));
+    await writeFile(join(signing, `${name}.share.mobileprovision`), Buffer.from([9]));
+    await writeFile(join(signing, "another.widget.mobileprovision"), Buffer.from([11]));
+    h.gh.calls.length = 0;
+    const again = await h.run("init", "--signing-dir", signing);
+    assert.equal(again.code, 0, again.stderr);
+    const extensions = h.gh.calls.find((call) => call.args[0] === "secret" && call.args[2] === "IOS_EXTENSION_PROFILES_BASE64");
+    assert.equal(extensions?.options?.input, [[9], [10]].map((bytes) => Buffer.from(bytes).toString("base64")).join("\n"));
   } finally {
     await h.cleanup();
   }

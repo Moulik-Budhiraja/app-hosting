@@ -46,7 +46,8 @@ generates the update-signing key: the private key stays in the keychain (service
 - creates a publish token for the app
 - sets the Apple signing secrets (from `~/.config/predictor-release`, or `--signing-dir`)
   and the Sparkle key. With an iOS build it also takes `ios-distribution.p12`,
-  `ios-distribution-password` and `<app>.mobileprovision` from there
+  `ios-distribution-password` and `<app>.mobileprovision` from there, and
+  `<app>.<extension>.mobileprovision` for each extension the app has
 - writes `.github/workflows/release.yml`
 
 It asks once for the App Store Connect issuer ID and saves it to

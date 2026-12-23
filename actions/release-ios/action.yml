@@ -16,6 +16,7 @@
 #           ios-certificate-base64: ${{ secrets.IOS_CERTIFICATE_BASE64 }}
 #           ios-certificate-password: ${{ secrets.IOS_CERTIFICATE_PASSWORD }}
 #           ios-profile-base64: ${{ secrets.IOS_PROFILE_BASE64 }}
+#           ios-extension-profiles-base64: ${{ secrets.IOS_EXTENSION_PROFILES_BASE64 }}   # apps with extensions only
 #
 # release-ios.yml wraps this action for apps under Moulik-Budhiraja. See DESIGN.md.
 name: Release iOS app
@@ -36,6 +37,11 @@ inputs:
     default: ''
   ios-profile-base64:
     description: secrets.IOS_PROFILE_BASE64, the app's ad hoc .mobileprovision.
+    default: ''
+  ios-extension-profiles-base64:
+    description: >-
+      secrets.IOS_EXTENSION_PROFILES_BASE64, an ad hoc .mobileprovision for each
+      of the app's extensions, one a line. Apps without extensions leave it out.
     default: ''
   build-env:
     description: >-
@@ -153,6 +159,7 @@ runs:
         IOS_CERTIFICATE_BASE64: ${{ inputs.ios-certificate-base64 }}
         IOS_CERTIFICATE_PASSWORD: ${{ inputs.ios-certificate-password }}
         IOS_PROFILE_BASE64: ${{ inputs.ios-profile-base64 }}
+        IOS_EXTENSION_PROFILES_BASE64: ${{ inputs.ios-extension-profiles-base64 }}
         APPS_BUILD_ENV: ${{ inputs.build-env }}
       run: |
         if [[ -n $APPS_BUILD_ENV ]]; then

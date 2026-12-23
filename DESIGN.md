@@ -183,7 +183,8 @@ Electron builds on either platform, with electron-builder 26 (seen on the Window
   such as push or iCloud. The workflow fills in `$(AppIdentifierPrefix)` and
   `$(CFBundleIdentifier)`, and fails if the profile doesn't allow something in it.
 - `icon` (optional): a PNG for the download page, as on Windows. Only iOS-only apps need it.
-- Apps with extensions (`.appex`) aren't supported yet, since each needs a profile of its own.
+- Extensions (`.appex`) are signed with a profile each, from `IOS_EXTENSION_PROFILES_BASE64`.
+  They get no entitlements beyond their identity.
 
 ## Server
 
@@ -578,7 +579,9 @@ Secrets that `apps init` sets on the GitHub `production` environment:
   `publisher` is the subject name on the Artifact Signing certificate profile.
 - with an `ios` build: `IOS_CERTIFICATE_BASE64`, `IOS_CERTIFICATE_PASSWORD` and
   `IOS_PROFILE_BASE64`, from `<signing-dir>/ios-distribution.p12`,
-  `ios-distribution-password` and `<app>.mobileprovision`
+  `ios-distribution-password` and `<app>.mobileprovision`. If there are any
+  `<app>.<extension>.mobileprovision` files, `IOS_EXTENSION_PROFILES_BASE64` holds them,
+  one a line
 
 ## Release workflows
 
@@ -834,16 +837,18 @@ Runs on `[self-hosted, macos-ephemeral]`, like the Mac job. An iOS app is signed
 Apple Distribution certificate and an **ad hoc** profile, so it installs from the
 download page on the devices the profile lists, without the App Store. Its inputs are
 `apps-token`, `ios-certificate-base64`, `ios-certificate-password` and
-`ios-profile-base64`.
+`ios-profile-base64`, and `ios-extension-profiles-base64` for an app with extensions.
 
 Its build steps, in `scripts/ios/build-release.sh`:
 1. Run `command` with `VERSION` and `BUILD`. It doesn't see the signing secrets.
 2. Take the app out of the archive. It has to be built for devices, with the release's
-   version and build, and hold no extensions.
+   version and build, and so do its extensions.
 3. Check the profile: it has to be ad hoc, for this bundle ID, and not expired. The run
-   warns when it has 30 days or less left. Then embed it in the app.
+   warns when it has 30 days or less left. Then embed it in the app. Each extension's
+   profile is found by bundle ID, goes through the same checks, has to list the same
+   devices as the app's, and is embedded in the extension.
 4. Import the certificate into a keychain of its own, pick the identity the profile
-   names, and sign the frameworks and then the app. `entitlements.mjs` gives the app its
+   names, and sign the frameworks, the extensions and then the app. `entitlements.mjs` gives the app its
    identity from the profile and what `entitlements` asks for. A profile's own list isn't
    signed in, because it holds wildcards and things the app never asked for. The keychain is deleted at the end.
 5. Verify the signature, and pack `dist/apps-release/<ipaName>-<version>.ipa`.
@@ -852,7 +857,8 @@ Its build steps, in `scripts/ios/build-release.sh`:
 
 Installed copies stop opening when the profile or the certificate expires, so ship a
 build with a new profile before then. To add a device, register it, make the profile
-again, update `IOS_PROFILE_BASE64` and release a new version. Apple allows 100 iPhones
+again (the extensions' too), update `IOS_PROFILE_BASE64` and
+`IOS_EXTENSION_PROFILES_BASE64`, and release a new version. Apple allows 100 iPhones
 and 100 iPads a year.
 
 ## Notes from building it
