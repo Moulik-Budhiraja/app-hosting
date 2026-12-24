@@ -10,6 +10,9 @@ services:
     container_name: apps-server
     init: true
     restart: unless-stopped
+    # The image's own check, once a minute. Docker starts a process for each one.
+    healthcheck:
+      interval: 60s
     env_file: .env
     read_only: true
     tmpfs:
