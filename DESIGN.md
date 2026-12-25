@@ -845,8 +845,8 @@ Its build steps, in `scripts/ios/build-release.sh`:
    version and build, and so do its extensions.
 3. Check the profile: it has to be ad hoc, for this bundle ID, and not expired. The run
    warns when it has 30 days or less left. Then embed it in the app. Each extension's
-   profile is found by bundle ID, goes through the same checks, has to list the same
-   devices as the app's, and is embedded in the extension.
+   profile is found by bundle ID, goes through the same checks, has to list every
+   device the app's lists, and is embedded in the extension.
 4. Import the certificate into a keychain of its own, pick the identity the profile
    names, and sign the frameworks, the extensions and then the app. `entitlements.mjs` gives the app its
    identity from the profile and what `entitlements` asks for. A profile's own list isn't
