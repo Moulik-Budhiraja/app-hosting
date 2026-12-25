@@ -150,8 +150,10 @@ if (( ${#extensions[@]} )); then
     [[ -n $chosen ]] || die "$(basename "$extension") needs an ad hoc profile for $id; add it to IOS_EXTENSION_PROFILES_BASE64"
     cp "$work/given/$chosen.mobileprovision" "$work/extensions/$i.mobileprovision"
     prepare "$work/extensions/$i" "$extension" ''
+    # It may list more devices, as the profiles Xcode makes do. The app's own profile says where the app can be installed.
     listed=$(devices "$work/app.plist")
-    [[ -n $listed && $(devices "$work/extensions/$i.plist") == "$listed" ]] || die "the profile for $id lists other devices than the app's; make it again with the same ones"
+    missing=$(comm -23 <(printf '%s\n' "$listed") <(devices "$work/extensions/$i.plist"))
+    [[ -n $listed && -z $missing ]] || die "the profile for $id leaves out devices that the app's lists; make it again with all of them"
   done
 fi
 
